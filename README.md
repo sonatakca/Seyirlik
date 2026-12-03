@@ -1,4 +1,10 @@
-# Seyirlik
+<p align="center">
+  <img src="public/pwa-512x512.png" alt="Seyirlik app icon: six horizontal stripes, warm red through teal" width="96">
+</p>
+
+<h1 align="center">
+  <img src="src/assets/navbar-wordmark/warm-red.webp" alt="Seyirlik" width="300">
+</h1>
 
 A self-hosted media server and web client for a personal film, television, and
 ebook library. Seyirlik owns the whole path: it scans the files on disk, builds
@@ -27,6 +33,7 @@ media server being installed.
 - [NFO export](#nfo-export)
 - [Renditions](#renditions)
 - [Security model](#security-model)
+- [Brand](#brand)
 - [Further reading](#further-reading)
 
 ---
@@ -692,6 +699,46 @@ to it.
   and scan-time NFO export in `sidecar` mode. Everything else generated goes to
   generated storage.
 - TLS is the reverse proxy's job. Do not expose the server directly.
+
+---
+
+## Brand
+
+**Wordmark.** SEYİRLİK, with the dotted capital İ of Turkish, is hand-drawn
+letters rather than a typeface. It comes in one drawing per accent colour, and
+each colour's letters are drawn on their own, so the frames are not one shape
+recoloured. The navbar cycles through them while the app loads, then holds the
+current accent and fades to white. Frames live in
+[`src/assets/navbar-wordmark/`](src/assets/navbar-wordmark/), with white and
+shadow variants beside them.
+
+**App icon.** Six stripes, one per accent, warm red down to teal, on black. It
+is the favicon, the home-screen icon, and the PWA icon
+([`public/pwa-512x512.png`](public/pwa-512x512.png),
+[`public/maskable-icon-512x512.png`](public/maskable-icon-512x512.png),
+[`public/apple-touch-icon.png`](public/apple-touch-icon.png)).
+
+<p>
+  <img src="public/pwa-512x512.png" alt="App icon" width="120">
+  &nbsp;
+  <img src="src/assets/navbar-wordmark/white/warm-red.webp" alt="White wordmark" width="215">
+</p>
+
+**Accent colours.** The interface takes one of these six as its accent,
+remembered per browser, and the wordmark and icon carry all six
+([`src/lib/accentTheme.ts`](src/lib/accentTheme.ts)).
+
+<img src="docs/images/accent-palette.svg" alt="The six accents: Warm Red #bd3f28, Amber #fa9b1d, Gold #d3ca22, Olive #bacb7d, Green #67a478, Teal #337b6c" width="760">
+
+The interface itself is black (`#000000` is also the theme colour), so the
+artwork and the accent carry the colour.
+
+**Typefaces.**
+
+| Use | Typeface |
+| --- | --- |
+| Interface | [Archivo](https://fonts.google.com/specimen/Archivo), variable, self-hosted through `@fontsource-variable/archivo`. Titles at heading size are set condensed (`font-stretch: 78%`) so they read like a poster; anything a person operates stays at normal width. A metric-matched Arial fallback keeps text from reflowing when the web font arrives. |
+| Book reader | [Literata](https://fonts.google.com/specimen/Literata), variable, through `@fontsource-variable/literata`. |
 
 ---
 
