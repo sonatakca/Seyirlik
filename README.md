@@ -10,6 +10,8 @@ Seyirlik began as a frontend for Jellyfin and no longer is one. The client talks
 only to Seyirlik's own API, and nothing in the data path depends on another
 media server being installed.
 
+![Seyirlik's home page: a full-width hero for The Sopranos with a resume button, a slide counter and the next featured titles](docs/images/home.webp)
+
 ---
 
 ## Contents
