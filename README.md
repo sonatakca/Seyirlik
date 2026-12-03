@@ -1,9 +1,8 @@
-<p align="center">
-  <img src="public/pwa-512x512.png" alt="Seyirlik app icon: six horizontal stripes, warm red through teal" width="96">
-</p>
-
 <h1 align="center">
-  <img src="src/assets/navbar-wordmark/warm-red.webp" alt="Seyirlik" width="300">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/brand/lockup-white.png">
+    <img src="docs/images/brand/lockup-warm-red.png" alt="Seyirlik" width="420">
+  </picture>
 </h1>
 
 A self-hosted media server and web client for a personal film, television, and
@@ -716,13 +715,10 @@ shadow variants beside them.
 is the favicon, the home-screen icon, and the PWA icon
 ([`public/pwa-512x512.png`](public/pwa-512x512.png),
 [`public/maskable-icon-512x512.png`](public/maskable-icon-512x512.png),
-[`public/apple-touch-icon.png`](public/apple-touch-icon.png)).
+[`public/apple-touch-icon.png`](public/apple-touch-icon.png)). A transparent
+vector copy is [`docs/images/brand/stripes.svg`](docs/images/brand/stripes.svg).
 
-<p>
-  <img src="public/pwa-512x512.png" alt="App icon" width="120">
-  &nbsp;
-  <img src="src/assets/navbar-wordmark/white/warm-red.webp" alt="White wordmark" width="215">
-</p>
+<img src="docs/images/brand/stripes.svg" alt="App icon: six stripes, warm red through teal" width="96">
 
 **Accent colours.** The interface takes one of these six as its accent,
 remembered per browser, and the wordmark and icon carry all six
