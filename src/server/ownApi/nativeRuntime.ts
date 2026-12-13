@@ -12,7 +12,10 @@ import {
   type DatabasePool,
 } from "./database/databasePool";
 import { parseDatabaseConfig } from "./database/databaseConfig";
-import { validateMigrationsApplied } from "./database/migrationRunner";
+import {
+  readNewerMigrations,
+  validateMigrationsApplied,
+} from "./database/migrationRunner";
 import { createUserRepository } from "./users/userRepository";
 import { createSessionRepository } from "./auth/sessionRepository";
 import { createArgon2PasswordHasher } from "./auth/passwords";
@@ -532,6 +535,21 @@ export async function createNativeRuntime({
   );
   const inPool = Boolean(environment.SEYIRLIK_WORKER_CAPABILITIES?.trim());
   const workerName = environment.SEYIRLIK_WORKER_NAME?.trim() || hostname();
+  /*
+   * A pool worker older than the schema stays out of the queue: no recovery,
+   * no claims, until the release hand-off brings it a release that knows the
+   * newer migrations (`readNewerMigrations`). Its row says it is not
+   * accepting, so no other machine waits for it.
+   */
+  const newerMigrations =
+    runWorker && inPool ? await readNewerMigrations(pool) : [];
+  const staleRelease = newerMigrations.length > 0;
+  if (staleRelease) {
+    console.warn(
+      `[Seyirlik] This release is older than the database (${newerMigrations.join(", ")} unknown here). ` +
+        "It will not take or recover work until a newer release is current.",
+    );
+  }
   /*
    * A bridge (`releaseBridge.ts`) runs beside a worker that still holds an
    * encode. That worker owns everything a role owns; the bridge only claims
@@ -1239,7 +1257,7 @@ export async function createNativeRuntime({
 
   // Same ownership rule: the process that will run the work is the one that
   // decides what to do with work the last run left behind.
-  if (processingWorker) {
+  if (processingWorker && !staleRelease) {
     await sweepAbandonedScratch().catch((error) => {
       // Never fatal: scratch that is not released is wasted space, while a
       // worker that will not start is a library that does not process at all.
@@ -2144,7 +2162,7 @@ export async function createNativeRuntime({
     },
     logger: console,
   });
-  if (runWorker) worker.start();
+  if (runWorker && !staleRelease) worker.start();
   libraryChanges.start(libraryWorker);
 
   /*
@@ -2183,7 +2201,7 @@ export async function createNativeRuntime({
         ? Math.max(0, mediaConcurrency - mediaHeld)
         : null,
       // A machine whose storage is held must not be waited for.
-      accepting: storageGuard.mayStartWork(),
+      accepting: !staleRelease && storageGuard.mayStartWork(),
       sabnzbdUrl: downloadsWorker ? (sabnzbdConfig?.baseUrl ?? null) : null,
     };
   };

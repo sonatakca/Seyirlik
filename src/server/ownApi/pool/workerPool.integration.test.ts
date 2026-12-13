@@ -2,7 +2,10 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Pool } from "pg";
-import { runMigrations } from "../database/migrationRunner";
+import {
+  readNewerMigrations,
+  runMigrations,
+} from "../database/migrationRunner";
 import { createJobQueue } from "../tasks/jobQueue";
 import { JOB_TYPES } from "../tasks/jobHandlers";
 import { GARBAGE_JOB_TYPES } from "../maintenance/garbageCollector";
@@ -295,5 +298,19 @@ integration("a pool of machines on one queue", () => {
       machine: "Mac",
     });
     expect(moved.map((job) => job.id)).toEqual([present]);
+  });
+
+  it("tells a release that the database has moved past it", async () => {
+    expect(await readNewerMigrations(pool)).toEqual([]);
+    await pool.query(
+      "INSERT INTO seyirlik_migrations (version, checksum) VALUES ('999_from_the_future', 'x')",
+    );
+    try {
+      expect(await readNewerMigrations(pool)).toEqual(["999_from_the_future"]);
+    } finally {
+      await pool.query(
+        "DELETE FROM seyirlik_migrations WHERE version = '999_from_the_future'",
+      );
+    }
   });
 });
