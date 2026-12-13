@@ -486,6 +486,23 @@ describe("phase panels render the measurements they are given", () => {
     ).toBeTruthy();
   });
 
+  it("says when a planned title is waiting for the encoder", async () => {
+    await renderPanel(
+      live({
+        phase: "planning",
+        planning: {
+          step: "encoder",
+          boundaryCount: 4,
+          epochCount: 5,
+          rateProbe: { encodes: 20, measurements: 6 },
+        },
+      }),
+    );
+    expect(screen.getByText("processing.planning.timeline")).toBeTruthy();
+    expect(screen.getByText("processing.planning.rates")).toBeTruthy();
+    expect(screen.getByText("processing.planning.encoder")).toBeTruthy();
+  });
+
   it("lists every subtitle track with its own state", async () => {
     await renderPanel(
       live({
@@ -526,6 +543,74 @@ describe("phase panels render the measurements they are given", () => {
     expect(screen.getByText("processing.subtitles.running")).toBeTruthy();
     expect(screen.getByText(/processing\.subtitles\.forced/)).toBeTruthy();
     expect(screen.getByText("processing.subtitles.sidecar")).toBeTruthy();
+  });
+
+  it("says how far the running subtitle read has got and what is left", async () => {
+    await renderPanel(
+      live({
+        phase: "subtitles",
+        subtitles: {
+          tracks: [
+            {
+              id: "subtitle-3",
+              origin: "embedded",
+              language: "eng",
+              state: "running",
+              fraction: 0.5,
+            },
+            {
+              id: "subtitle-900",
+              origin: "sidecar",
+              language: "tur",
+              state: "waiting",
+            },
+          ],
+          completedTracks: 0,
+          fraction: 0.25,
+          currentId: "subtitle-3",
+          currentStartedAtMs: Date.now() - 600_000,
+          etaSeconds: 3_600,
+          writtenBytes: 0,
+        },
+      }),
+    );
+    expect(
+      screen.getByText("processing.subtitles.readingRemaining"),
+    ).toBeTruthy();
+    expect(screen.queryByText("processing.subtitles.running")).toBeNull();
+  });
+
+  /*
+   * Halfway in ten minutes says nothing about the rest when the first half
+   * came off the local cache: the page waits for the worker's recent-rate
+   * estimate instead of projecting the average.
+   */
+  it("does not guess what is left without the worker's recent-rate estimate", async () => {
+    await renderPanel(
+      live({
+        phase: "subtitles",
+        subtitles: {
+          tracks: [
+            {
+              id: "subtitle-3",
+              origin: "embedded",
+              language: "eng",
+              state: "running",
+              fraction: 0.5,
+            },
+          ],
+          completedTracks: 0,
+          fraction: 0.5,
+          currentId: "subtitle-3",
+          currentStartedAtMs: Date.now() - 600_000,
+          writtenBytes: 0,
+        },
+      }),
+    );
+    expect(screen.getByText("processing.subtitles.reading")).toBeTruthy();
+    expect(
+      screen.queryByText("processing.subtitles.readingRemaining"),
+    ).toBeNull();
   });
 
   /**

@@ -10,6 +10,12 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # onnxruntime-node fetches a CUDA build on Linux when it guesses a GPU
+  # might be there. The runners have none, and the release it asks for now
+  # answers 404, which failed `npm ci` and with it every check.
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+
 jobs:
   checks:
     name: Format, lint, types, tests, build
@@ -25,9 +31,6 @@ jobs:
 
       - run: npm ci
 
-      - name: Formatting
-        run: npm run format:check
-
       - name: Lint
         run: npm run lint
 
@@ -38,6 +41,11 @@ jobs:
 
       - name: Unit tests
         run: npx vitest run
+
+      # Last, so a formatting slip still fails the job without hiding whether
+      # the code lints, type-checks and passes its tests.
+      - name: Formatting
+        run: npm run format:check
 
       - name: Bundle size
         run: |

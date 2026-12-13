@@ -80,6 +80,7 @@ function fakeQueue(pending: JobRecord[]): FakeQueue {
     listConcluded: async () => [],
     reorderQueue: async () => [],
     reclaimExpiredLeases: async () => 0,
+    releaseMachinePins: async () => [],
   };
   return queue;
 }
@@ -367,6 +368,7 @@ function lanedQueue(pending: JobRecord[]) {
     observationTime: async () => new Date().toISOString(),
     list: async () => [],
     reclaimExpiredLeases: async () => 0,
+    releaseMachinePins: async () => [],
     peak: (type) => peakByType.get(type) ?? 0,
   };
 

@@ -22,6 +22,17 @@ export interface TitleMetadataUpdate {
   title?: string;
   originalTitle?: string;
   originalLanguage?: string;
+  /**
+   * The provider's name for the title per language, for search. Replaces the
+   * stored set whole when given; never lock-guarded, since nothing displays it.
+   */
+  localizedTitles?: Record<string, string>;
+  /**
+   * The provider's overview per language. Episodes are shown by it and by
+   * `localizedTitles`; read-side, a locked title or overview outranks both.
+   * Replaces the stored set whole when given.
+   */
+  localizedOverviews?: Record<string, string>;
   overview?: string;
   tagline?: string;
   premiereDate?: string;
@@ -42,9 +53,15 @@ export interface MetadataRepository {
   getTarget(itemId: string): Promise<MetadataTarget | null>;
   listSeasonsForSeries(seriesId: string): Promise<MetadataTarget[]>;
   listEpisodesForSeries(seriesId: string): Promise<MetadataTarget[]>;
+  /**
+   * Writes what is given, field by field, skipping every field an
+   * administrator has locked. `overrideLocks` is for the administrator's own
+   * edit: a locked field is theirs, so their next edit of it must land.
+   */
   applyTitleMetadata(
     itemId: string,
     update: TitleMetadataUpdate,
+    options?: { overrideLocks?: boolean },
   ): Promise<void>;
   replaceGenres(itemId: string, genres: string[]): Promise<void>;
   replacePeople(itemId: string, people: TmdbPerson[]): Promise<void>;
@@ -57,6 +74,14 @@ export interface MetadataRepository {
   setLogoLayout(
     itemId: string,
     layout: { x: number; y: number; width: number; shadow: number } | null,
+  ): Promise<boolean>;
+  /**
+   * Replaces the names an administrator added for search. Returns false for an
+   * unknown id.
+   */
+  setSearchAliases(
+    itemId: string,
+    aliases: readonly string[],
   ): Promise<boolean>;
 }
 
@@ -186,28 +211,30 @@ export function createMetadataRepository(
       return result.rows.map(toTarget);
     },
 
-    applyTitleMetadata: async (itemId, update) => {
+    applyTitleMetadata: async (itemId, update, options = {}) => {
       // Each field is guarded by its own lock inside the statement, so an admin
       // edit made while a refresh is in flight is never clobbered by a
-      // read-modify-write race.
+      // read-modify-write race. The administrator's own edit ($17) passes
+      // through the locks: without that, the first save locked the title and
+      // every later one was silently dropped.
       await pool.query(
         `UPDATE items SET
-           title = CASE WHEN $2::text IS NOT NULL AND NOT ('title' = ANY(locked_fields))
+           title = CASE WHEN $2::text IS NOT NULL AND ($17::boolean OR NOT ('title' = ANY(locked_fields)))
                         THEN $2 ELSE title END,
-           sort_title = CASE WHEN $3::text IS NOT NULL AND NOT ('title' = ANY(locked_fields))
+           sort_title = CASE WHEN $3::text IS NOT NULL AND ($17::boolean OR NOT ('title' = ANY(locked_fields)))
                         THEN $3 ELSE sort_title END,
-           original_title = CASE WHEN NOT ('originalTitle' = ANY(locked_fields))
+           original_title = CASE WHEN ($17::boolean OR NOT ('originalTitle' = ANY(locked_fields)))
                         THEN COALESCE($4, original_title) ELSE original_title END,
-           overview = CASE WHEN NOT ('overview' = ANY(locked_fields))
+           overview = CASE WHEN ($17::boolean OR NOT ('overview' = ANY(locked_fields)))
                         THEN COALESCE($5, overview) ELSE overview END,
-           tagline = CASE WHEN NOT ('tagline' = ANY(locked_fields))
+           tagline = CASE WHEN ($17::boolean OR NOT ('tagline' = ANY(locked_fields)))
                         THEN COALESCE($6, tagline) ELSE tagline END,
-           premiere_date = CASE WHEN NOT ('premiereDate' = ANY(locked_fields))
+           premiere_date = CASE WHEN ($17::boolean OR NOT ('premiereDate' = ANY(locked_fields)))
                         THEN COALESCE($7::timestamptz, premiere_date) ELSE premiere_date END,
            end_date = COALESCE($8::timestamptz, end_date),
-           production_year = CASE WHEN NOT ('productionYear' = ANY(locked_fields))
+           production_year = CASE WHEN ($17::boolean OR NOT ('productionYear' = ANY(locked_fields)))
                         THEN COALESCE($9::int, production_year) ELSE production_year END,
-           official_rating = CASE WHEN NOT ('officialRating' = ANY(locked_fields))
+           official_rating = CASE WHEN ($17::boolean OR NOT ('officialRating' = ANY(locked_fields)))
                         THEN COALESCE($10, official_rating) ELSE official_rating END,
            community_rating = COALESCE($11::real, community_rating),
            -- Runtime measured from the file always wins over the provider's.
@@ -215,6 +242,8 @@ export function createMetadataRepository(
            provider_ids = provider_ids || COALESCE($13::jsonb, '{}'::jsonb),
            metadata_state = COALESCE($14, metadata_state),
            original_language = COALESCE($15, original_language),
+           localized_titles = COALESCE($16::jsonb, localized_titles),
+           localized_overviews = COALESCE($18::jsonb, localized_overviews),
            metadata_refreshed_at = now(),
            updated_at = now()
          WHERE id = $1`,
@@ -241,6 +270,13 @@ export function createMetadataRepository(
           update.providerIds ? JSON.stringify(update.providerIds) : null,
           update.metadataState ?? null,
           update.originalLanguage ?? null,
+          update.localizedTitles
+            ? JSON.stringify(update.localizedTitles)
+            : null,
+          options.overrideLocks === true,
+          update.localizedOverviews
+            ? JSON.stringify(update.localizedOverviews)
+            : null,
         ],
       );
     },
@@ -368,6 +404,15 @@ export function createMetadataRepository(
           layout?.width ?? null,
           layout?.shadow ?? null,
         ],
+      );
+      return (result.rowCount ?? 0) > 0;
+    },
+
+    setSearchAliases: async (itemId, aliases) => {
+      const result = await pool.query(
+        `UPDATE items SET search_aliases = $2::text[], updated_at = now()
+         WHERE id = $1`,
+        [itemId, aliases],
       );
       return (result.rowCount ?? 0) > 0;
     },

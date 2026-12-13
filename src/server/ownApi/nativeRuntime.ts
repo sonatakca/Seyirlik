@@ -1,4 +1,5 @@
-import { stat } from "node:fs/promises";
+import { stat, statfs } from "node:fs/promises";
+import type { PublicationCache } from "../../renditions/adaptive/publishTitle";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import type { IncomingMessage } from "node:http";
@@ -27,6 +28,7 @@ import { parseCookies, uniqueCookie } from "./api/http";
 import { createCatalogueRepository } from "./catalogue/catalogueRepository";
 import { createCatalogueScanStore } from "./catalogue/catalogueScanStore";
 import { createHomeRepository } from "./catalogue/homeRepository";
+import { createFileEpisodeRepository } from "./catalogue/fileEpisodes";
 import { createCatalogueService } from "./catalogue/catalogueService";
 import { createCatalogueRoutes } from "./catalogue/catalogueRoutes";
 import { createCurationRepository } from "./curation/curationRepository";
@@ -73,11 +75,20 @@ import {
 } from "./libraries/libraryRepository";
 import { createJobQueue } from "./tasks/jobQueue";
 import { createWorker, type WorkerControl } from "./tasks/worker";
-import { createJobHandlers, JOB_TYPES } from "./tasks/jobHandlers";
 import {
+  createJobHandlers,
+  JOB_TYPES,
+  MEDIA_LANE_JOB_TYPES,
+} from "./tasks/jobHandlers";
+import {
+  MACHINE_STICKY_JOB_TYPES,
+  ownsDownloads,
   ownsLibrary,
   ownsProcessing,
+  parseMediaConcurrency,
+  parseWorkerCapabilities,
   parseWorkerRole,
+  perMachineDedupeKey,
   workerLanes,
 } from "./tasks/workerRole";
 import { createLibraryChangeMonitor } from "./scanner/libraryChanges";
@@ -87,10 +98,11 @@ import {
   jobsToPauseOnLoss,
 } from "./processing/storageLoss";
 import { createTaskRoutes } from "./tasks/taskRoutes";
+import { createProcessingJobStore } from "./processing/jobStore";
 import {
-  createProcessingJobStore,
-  WORKSPACE_CLAIMING_STATES,
-} from "./processing/jobStore";
+  workspaceClaim,
+  workspaceRetentionFromEnvironment,
+} from "./processing/workspaceRetention";
 import {
   createHardwareDetector,
   createProcessingRoutes,
@@ -109,6 +121,7 @@ import { createProcessingJobRunner } from "./processing/jobRunner";
 import {
   createDatabaseDriveUploadStore,
   createDriveRcClient,
+  publicationCacheReserveBytes,
   createDriveUploadTracker,
   driveRcConfigFromEnvironment,
 } from "./processing/driveUpload";
@@ -163,6 +176,10 @@ import { createDownloadRoutes } from "./downloads/downloadRoutes";
 import { createCollectionRepository } from "./collections/collectionRepository";
 import { createTrickplayRoutes } from "./trickplay/trickplayRoutes";
 import { createUserRoutes } from "./users/userRoutes";
+import { createInviteRoutes } from "./users/inviteRoutes";
+import { createInviteRepository } from "./auth/invites";
+import { createSignupService } from "./auth/signupService";
+import { createTurnstileVerifier } from "./auth/turnstile";
 import { createSyncplayRepository } from "./syncplay/syncplayRepository";
 import { createSyncplayRoutes } from "./syncplay/syncplayRoutes";
 import { createSyncplayRuntime } from "./syncplay/syncplayRuntime";
@@ -190,6 +207,7 @@ import { createBlocklistRepository } from "./releases/blocklistRepository";
 import {
   createAcquisitionFallback,
   createCatalogueEpisodeLookup,
+  createCatalogueTitleIdentifier,
 } from "./acquisition/acquisitionFallback";
 import { createMonitoringRepository } from "./releases/monitoringRepository";
 import { createWantedRoutes } from "./catalogue/wantedRoutes";
@@ -206,9 +224,16 @@ import {
 import { createLibraryAdminRoutes } from "./catalogue/libraryAdminRoutes";
 import { createDatabaseRenditionRegistryStore } from "./processing/renditionRegistryStore";
 import { createTitleRemoval } from "./catalogue/titleRemoval";
+import {
+  createDriveFolders,
+  driveFoldersConfigFromEnvironment,
+} from "./catalogue/driveFolders";
 import { createMonitoringRoutes } from "./releases/monitoringRoutes";
-import { parseSabnzbdConfig } from "./acquisition/acquisitionConfig";
-import { createSabnzbdClient } from "./acquisition/sabnzbd";
+import {
+  parseSabnzbdConfig,
+  parseSabnzbdMachines,
+} from "./acquisition/acquisitionConfig";
+import { createSabnzbdClient, type SabnzbdClient } from "./acquisition/sabnzbd";
 import { createAcquisitionRepository } from "./acquisition/acquisitionRepository";
 import { createAcquisitionService } from "./acquisition/acquisitionService";
 import {
@@ -281,6 +306,14 @@ import { createBackupRepository } from "./system/backupRepository";
 import type { RestartController } from "../restartController";
 import type { StartupPhaseReporter } from "../startup/startupCoordinator";
 import type { PlaybackSessionManager } from "../../lib/playback-planner/playbackSessionManager";
+import {
+  createMachineRegistry,
+  createMachineRoutes,
+  MACHINE_HEARTBEAT_MS,
+  ORPHAN_AFTER_MS,
+  parseWorkerRank,
+} from "./pool/machineRegistry";
+import { readVolumeSpace } from "./processing/volumeSpace";
 
 type Environment = Record<string, string | undefined>;
 
@@ -440,6 +473,7 @@ export async function createNativeRuntime({
   // And once more for the downloader: a declared client whose key is missing
   // would present as downloads that are accepted and never start.
   const sabnzbdConfig = parseSabnzbdConfig(environment);
+  const sabnzbdMachines = parseSabnzbdMachines(environment);
   // And for the importer: a download root that is not absolute would resolve
   // against whatever directory the service happened to start in.
   const importConfig = parseImportConfig(environment);
@@ -488,6 +522,17 @@ export async function createNativeRuntime({
    */
   const workerRole = parseWorkerRole(environment.SEYIRLIK_WORKER_ROLE);
   /*
+   * What this machine can do (`workerRole.ts`), and its name in the pool.
+   * Explicit capabilities mark a machine that shares the queue with others,
+   * so nothing here may assume it is the only one that encodes.
+   */
+  const workerCapabilities = parseWorkerCapabilities(
+    environment.SEYIRLIK_WORKER_CAPABILITIES,
+    workerRole,
+  );
+  const inPool = Boolean(environment.SEYIRLIK_WORKER_CAPABILITIES?.trim());
+  const workerName = environment.SEYIRLIK_WORKER_NAME?.trim() || hostname();
+  /*
    * A bridge (`releaseBridge.ts`) runs beside a worker that still holds an
    * encode. That worker owns everything a role owns; the bridge only claims
    * short jobs, so it must not also recover "interrupted" encodes or run the
@@ -495,8 +540,11 @@ export async function createNativeRuntime({
    */
   const bridgeWorker = environment.SEYIRLIK_WORKER_BRIDGE === "1";
   const processingWorker =
-    !bridgeWorker && ownsProcessing(runWorker, workerRole);
-  const libraryWorker = !bridgeWorker && ownsLibrary(runWorker, workerRole);
+    !bridgeWorker && ownsProcessing(runWorker, workerCapabilities);
+  const libraryWorker =
+    !bridgeWorker && ownsLibrary(runWorker, workerCapabilities);
+  const downloadsWorker =
+    !bridgeWorker && ownsDownloads(runWorker, workerCapabilities);
   const deleteMissingTitles = parseDeleteMissing(
     environment.SEYIRLIK_CATALOGUE_DELETE_MISSING,
   );
@@ -583,6 +631,7 @@ export async function createNativeRuntime({
     home,
     images,
     userState,
+    fileEpisodes: createFileEpisodeRepository(pool),
   });
 
   const syncplay = createSyncplayRuntime({
@@ -609,7 +658,7 @@ export async function createNativeRuntime({
    * migration 041. Import the file explicitly before activating this release.
    */
   const renditionRegistry = createDatabaseRenditionRegistryStore(pool, {
-    writer: environment.SEYIRLIK_WORKER_NAME?.trim() || hostname(),
+    writer: workerName,
     requireExisting: true,
   });
   const renditionWorkRoot =
@@ -654,7 +703,14 @@ export async function createNativeRuntime({
    * afterwards is an empty queue full of failures that had nothing wrong with
    * them. Pausing instead keeps every job alive and resumable.
    */
-  const storageIncidents = createStorageIncidentStore(pool);
+  /*
+   * A worker records and reads its own machine's incidents; the API process,
+   * which shows and resumes them for an operator, reads every machine's.
+   */
+  const storageIncidents = createStorageIncidentStore(
+    pool,
+    runWorker ? { machine: workerName } : {},
+  );
 
   /*
    * Availability and health are different questions and used to be the same
@@ -777,6 +833,7 @@ export async function createNativeRuntime({
      */
     const held = await processingJobs.listPaused(
       AUTOMATIC_REQUEUE_PAUSE_REASON,
+      workerName,
     );
     for (const job of held) {
       /*
@@ -916,6 +973,23 @@ export async function createNativeRuntime({
    * split into its own process, two runtimes see the volume return, and two
    * runtimes requeueing the same job would build the same rendition twice.
    */
+  /**
+   * The storage answered: tell the guard, and release what the watchdog held.
+   */
+  const storageReturned = async (): Promise<void> => {
+    await storageGuard.observeAvailability(true);
+    if (!processingWorker) return;
+    /*
+     * Only the jobs the watchdog itself paused: a job an operator paused by
+     * hand stays paused, because the drive returning does not answer why a
+     * person stopped it. And only when the guard agrees — a quarantined
+     * volume coming back is a quarantined volume, and the poll that noticed
+     * it is exactly the poll a failing drive passes between retry storms.
+     */
+    if (storageGuard.resumesAutomatically() || storageGuard.mayStartWork()) {
+      await requeueStorageInterruptedJobs();
+    }
+  };
   const storageWatchdog = createStorageWatchdog({
     mediaRoot,
     /*
@@ -963,18 +1037,21 @@ export async function createNativeRuntime({
         );
       }
     },
-    onRestored: async () => {
-      await storageGuard.observeAvailability(true);
-      if (!processingWorker) return;
+    onRestored: () => storageReturned(),
+    onSteady: async (available) => {
       /*
-       * Only the jobs the watchdog itself paused: a job an operator paused by
-       * hand stays paused, because the drive returning does not answer why a
-       * person stopped it. And only when the guard agrees — a quarantined
-       * volume coming back is a quarantined volume, and the poll that noticed
-       * it is exactly the poll a failing drive passes between retry storms.
+       * A hold restored from the incident record at startup, or one this
+       * process raised but never saw lifted, is still `unavailable` while the
+       * storage answers every poll. Nothing transitions, so nothing would ever
+       * tell the guard. On 2026-11-09 a reboot left both processes holding a
+       * 17:39 outage for good while the Drive mount had been back since 18:03.
+       *
+       * Only `unavailable` is re-told: it is the one state a present volume
+       * may lift on its own, after the guard's own settling period. Suspect,
+       * quarantined and recovery-pending keep waiting for what they wait for.
        */
-      if (storageGuard.resumesAutomatically() || storageGuard.mayStartWork()) {
-        await requeueStorageInterruptedJobs();
+      if (available && storageGuard.health.state === "unavailable") {
+        await storageReturned();
       }
     },
   });
@@ -1025,7 +1102,7 @@ export async function createNativeRuntime({
     if (!storageGuard.mayStartWork()) return 0;
     let released = 0;
     for (const reason of OPERATOR_HELD_PAUSE_REASONS) {
-      for (const job of await processingJobs.listPaused(reason)) {
+      for (const job of await processingJobs.listPaused(reason, workerName)) {
         /*
          * The operator resumed the *storage*. They have not said that this
          * particular source — the one that actually failed to read — is
@@ -1114,26 +1191,44 @@ export async function createNativeRuntime({
   releaseTimer?.unref?.();
 
   /**
+   * Whether a job can still resume from the workspace named after it.
+   *
+   * One rule for the startup sweep and the periodic collector, asked of the
+   * database afresh for each workspace immediately before it could go, so a
+   * job retried a moment ago keeps what it needs. A paused job owns its
+   * workspace however long it waits; a failed or cancelled one only until a
+   * later attempt has published the title or its retry window has passed.
+   * See `processing/workspaceRetention.ts`.
+   */
+  const workspaceRetention = workspaceRetentionFromEnvironment();
+  const isWorkspaceStillClaimed = async (
+    workspaceId: string,
+  ): Promise<boolean> => {
+    const claim = await workspaceClaim({
+      job: await processingJobs.get(workspaceId),
+      laterAttemptSucceeded: (jobId) =>
+        processingJobs.laterAttemptSucceeded(jobId),
+      policy: workspaceRetention,
+    });
+    if (!claim.claimed) {
+      console.info(
+        `[Seyirlik] Scratch workspace ${workspaceId} is released: ${claim.reason}.`,
+      );
+    }
+    return claim.claimed;
+  };
+
+  /**
    * Releases scratch that no job can still be waiting on.
    *
-   * Only the worker sweeps, and only at startup, because this is the one
-   * moment when nothing is running and the set of jobs that could still claim
-   * a workspace is knowable. A workspace whose job is pending, queued, running
-   * or paused, failed or cancelled is kept for retry however old it looks. A job parked
-   * for a drive that has been unplugged for a month owns the most valuable
-   * directory on the volume, and it is precisely the one an age-based sweep
-   * would take.
+   * Only the worker sweeps, because the process that will run the work owns
+   * its scratch. At startup nothing is running yet, so nothing can be claiming
+   * a workspace this pass has not been told about.
    */
   const sweepAbandonedScratch = async (): Promise<void> => {
-    const live = new Set<string>();
-    for (const state of WORKSPACE_CLAIMING_STATES) {
-      for (const job of await processingJobs.list({ state, limit: 10_000 })) {
-        live.add(job.id);
-      }
-    }
     const sweep = await sweepAbandonedWorkspaces({
       jobsRoot: storageRoles.jobsRoot,
-      stillClaimed: (workspaceId) => live.has(workspaceId),
+      stillClaimed: isWorkspaceStillClaimed,
     });
     if (sweep.removed.length > 0) {
       console.info(
@@ -1156,6 +1251,7 @@ export async function createNativeRuntime({
     await reconcileInterruptedJobs({
       store: processingJobs,
       guard: storageGuard,
+      machine: workerName,
       mediaRoot,
       storageAvailable: () => storageWatchdog.poll(),
       requeue: requeueStorageInterruptedJobs,
@@ -1180,6 +1276,28 @@ export async function createNativeRuntime({
     ? driveRcConfigFromEnvironment(environment)
     : null;
   const driveRcClient = driveRc ? createDriveRcClient(driveRc) : null;
+  /*
+   * Publication into that mount lands in its cache on a local disk first, and
+   * leaves at the network's pace. Writing a package in at disk speed filled
+   * the laptop's C: and failed two finished encodes, so each file now waits
+   * for room on the cache's own volume; see `PublicationCache`.
+   */
+  const publicationCache: PublicationCache | undefined = driveRcClient
+    ? {
+        reserveBytes: publicationCacheReserveBytes(environment),
+        async freeBytes() {
+          const { path: cachePath } = await driveRcClient.cacheStats();
+          // `\\?\C:\...` names the same folder; statfs wants the plain form.
+          const plain = cachePath.replace(/^\\\\\?\\/, "");
+          const space = await statfs(plain);
+          return space.bavail * space.bsize;
+        },
+        async pendingUploads() {
+          const stats = await driveRcClient.cacheStats();
+          return stats.uploadsInProgress + stats.uploadsQueued;
+        },
+      }
+    : undefined;
 
   /*
    * The enqueuer as the machine that encodes sees it: its own mount, scratch
@@ -1330,12 +1448,24 @@ export async function createNativeRuntime({
   const releasePolicies = createPolicyRepository(pool);
   const releaseBlocklist = createBlocklistRepository(pool);
   const seasonEpisodes = createCatalogueEpisodeLookup(pool);
+  // Automatic searches ask for a title by its original name, never its Turkish one.
+  const titleIdentity = tmdb && createCatalogueTitleIdentifier(pool, tmdb);
   const monitoringRepository = createMonitoringRepository(pool);
   const libraryAdminRepository = createLibraryAdminRepository(pool, {
     artworkExists: (image) => imageStorage.hasSource(image),
   });
   // The missing-episode search reads the same detail the season strip does.
   const missingCatalogue = tmdb && cacheSeriesCatalogue(tmdb);
+  const missingPlanOf = async (itemId: string, season?: number) => {
+    const detail = await loadTitleDetail(
+      libraryAdminRepository,
+      missingCatalogue,
+      itemId,
+    );
+    return detail?.kind === "series"
+      ? missingEpisodePlan(detail, season)
+      : null;
+  };
 
   /*
    * The download client, when one is configured.
@@ -1356,6 +1486,23 @@ export async function createNativeRuntime({
             ? {}
             : { timeoutMs: sabnzbdConfig.timeoutMs }),
         });
+        // Other machines' clients, made once each and only when asked for.
+        const machineClients = new Map<string, SabnzbdClient>();
+        const sabFor = (machine: string): SabnzbdClient | undefined => {
+          const known = machineClients.get(machine);
+          if (known) return known;
+          const config = sabnzbdMachines.get(machine);
+          if (!config) return undefined;
+          const client = createSabnzbdClient({
+            baseUrl: config.baseUrl,
+            apiKey: environment[config.apiKeyEnv] as string,
+            ...(sabnzbdConfig.timeoutMs === undefined
+              ? {}
+              : { timeoutMs: sabnzbdConfig.timeoutMs }),
+          });
+          machineClients.set(machine, client);
+          return client;
+        };
         return {
           repository,
           sab,
@@ -1364,6 +1511,9 @@ export async function createNativeRuntime({
             indexers: indexerRegistry,
             sab,
             category: sabnzbdConfig.category,
+            // This machine's client is the one configured above.
+            machine: workerName,
+            sabFor,
           }),
           fallback: createAcquisitionFallback({
             repository,
@@ -1373,6 +1523,10 @@ export async function createNativeRuntime({
             queue,
             episodesOf: seasonEpisodes,
             submitJobType: ACQUISITION_JOB_TYPES.submit,
+            // A pack with no replacement is searched smaller, from what
+            // the series' season strip shows missing.
+            missingPlanOf,
+            ...(titleIdentity ? { identify: titleIdentity } : {}),
           }),
         };
       })()
@@ -1417,7 +1571,11 @@ export async function createNativeRuntime({
                   )
                 : undefined;
               return {
-                kind: record.targetKind as "movie" | "season" | "episode",
+                kind: record.targetKind as
+                  | "movie"
+                  | "series"
+                  | "season"
+                  | "episode",
                 title: record.targetTitle,
                 // The destination is `Title (Year)`, and a season or episode
                 // needs its numbers; dropping them here put an import in a
@@ -1616,6 +1774,7 @@ export async function createNativeRuntime({
           repository: importing.repository,
           queue,
           downloadRoot: importConfig.downloadRoot,
+          machine: workerName,
           /*
            * The library a kind of media belongs in, from the configured
            * definitions. A caller cannot influence it; asking for a kind
@@ -1648,8 +1807,15 @@ export async function createNativeRuntime({
             const target = context?.target;
             return {
               downloadPath: record.downloadPath,
+              ...(record.downloadMachine
+                ? { downloadMachine: record.downloadMachine }
+                : {}),
               target: {
-                kind: record.targetKind as "movie" | "season" | "episode",
+                kind: record.targetKind as
+                  | "movie"
+                  | "series"
+                  | "season"
+                  | "episode",
                 title: record.targetTitle,
                 ...(target?.year === undefined ? {} : { year: target.year }),
                 ...(target?.season === undefined
@@ -1668,7 +1834,9 @@ export async function createNativeRuntime({
   const handOffFinishedDownloads =
     acquisition && importing && importStarter
       ? createImportHandoff({
-          listFinished: () => acquisition.repository.listReadyForImport(),
+          // The ones this machine downloaded: the files are on its disk.
+          listFinished: () =>
+            acquisition.repository.listReadyForImport(100, workerName),
           withImports: (ids) =>
             importing.repository.acquisitionsWithImports(ids),
           start: importStarter,
@@ -1746,13 +1914,9 @@ export async function createNativeRuntime({
    * asked about again immediately before it goes, so a job retried or a
    * download resumed a moment earlier keeps what it needs.
    */
-  const LIVE_PROCESSING_STATES = new Set<string>(WORKSPACE_CLAIMING_STATES);
   const collectGarbageJob = createGarbageJobHandler({
     jobsRoot: storageRoles.jobsRoot,
-    isWorkspaceClaimed: async (workspaceId) => {
-      const job = await processingJobs.get(workspaceId);
-      return job !== null && LIVE_PROCESSING_STATES.has(job.state);
-    },
+    isWorkspaceClaimed: isWorkspaceStillClaimed,
     ...(acquisition && importing && importConfig
       ? {
           downloadRoot: importConfig.downloadRoot,
@@ -1788,14 +1952,19 @@ export async function createNativeRuntime({
     tempRoot: tmpdir(),
   });
 
+  const mediaConcurrency = parseMediaConcurrency(
+    environment.SEYIRLIK_MEDIA_CONCURRENCY,
+  );
+  const workerRank = parseWorkerRank(environment.SEYIRLIK_WORKER_RANK);
   const worker = createWorker({
     queue,
     /*
      * Three resources, three lanes.
      *
-     * Encoding holds this machine's video encoder and stays at one job at a
-     * time — the capacity it has always had, and the one figure here that must
-     * not drift upward by accident. Sheet generation holds a decoder and a
+     * Processing runs a few titles at once, but the video encoder they share
+     * is still one encode at a time: it is a slot each build takes for its
+     * epochs (`encoderSlot.ts`), so the next title plans and the last one
+     * verifies beside the encode. Sheet generation holds a decoder and a
      * source volume for minutes and is likewise one at a time, for reasons
      * measured beside `TRICKPLAY_LANE_JOB_TYPES`. What is left is discovery,
      * reconciliation and bookkeeping: several libraries can be read at once,
@@ -1804,8 +1973,24 @@ export async function createNativeRuntime({
      * A `light` or `heavy` worker runs only its half of these; see
      * `workerRole.ts`.
      */
+    machine: workerName,
+    stickyJobTypes: MACHINE_STICKY_JOB_TYPES,
+    /*
+     * On a pool, new encodes and new downloads go to the best machine that
+     * is on: this one takes one only when no better-ranked machine could.
+     * Off a pool there is nobody to defer to.
+     */
+    ...(inPool
+      ? {
+          placement: {
+            rank: workerRank,
+            rankedEncodeJobTypes: MEDIA_LANE_JOB_TYPES,
+            rankedDownloadJobTypes: [ACQUISITION_JOB_TYPES.submit],
+          },
+        }
+      : {}),
     lanes: workerLanes(
-      workerRole,
+      workerCapabilities,
       [
         ...disabledSubtitleJobTypes(subtitleConfig),
         // Claimed only where a recogniser is declared.
@@ -1813,6 +1998,7 @@ export async function createNativeRuntime({
       ],
       {
         bridge: bridgeWorker,
+        mediaConcurrency,
       },
     ),
     handlers: {
@@ -1826,8 +2012,9 @@ export async function createNativeRuntime({
         storageGuard,
         processingRunner: createProcessingJobRunner({
           // How the processing page names this machine beside its encoder.
-          workerName: environment.SEYIRLIK_WORKER_NAME?.trim() || hostname(),
+          workerName,
           ...(driveUploads ? { driveUploads } : {}),
+          ...(publicationCache ? { publicationCache } : {}),
           store: processingJobs,
           paths: renditionPaths,
           registry: renditionRegistry,
@@ -1935,6 +2122,7 @@ export async function createNativeRuntime({
       [GARBAGE_JOB_TYPES.collect]: collectGarbageJob,
       ...(importing
         ? createImportJobHandlers(importing.service, importing.repository, {
+            machine: workerName,
             ...(handOffFinishedDownloads
               ? { handOff: handOffFinishedDownloads }
               : {}),
@@ -1958,6 +2146,106 @@ export async function createNativeRuntime({
   });
   if (runWorker) worker.start();
   libraryChanges.start(libraryWorker);
+
+  /*
+   * This machine's row in the pool (`pool/machineRegistry.ts`): what it can
+   * do, how much room it has, whether it is on. Written by every worker that
+   * is not a bridge — a bridge shares its machine with the worker it bridges.
+   */
+  const machineRegistry = createMachineRegistry(pool);
+  let machineEncoder: string | null = null;
+  const describeMachine = async () => {
+    // Asked one at a time: `readVolumeSpace` drops a second root on the
+    // same volume, and the download root often shares the scratch disk.
+    const [scratch] = await readVolumeSpace([
+      { role: "scratch", root: storageRoles.scratchRoot },
+    ]);
+    const [downloads] = await readVolumeSpace([
+      {
+        role: "scratch",
+        root: importConfig?.downloadRoot ?? storageRoles.scratchRoot,
+        skip: !downloadsWorker || !importConfig?.downloadRoot,
+      },
+    ]);
+    const mediaHeld = worker
+      .activeJobs()
+      .filter((job) => MEDIA_LANE_JOB_TYPES.includes(job.jobType)).length;
+    return {
+      name: workerName,
+      capabilities: workerCapabilities,
+      rank: workerRank,
+      platform: process.platform,
+      encoder: machineEncoder,
+      release: environment.SEYIRLIK_RELEASE?.trim() || null,
+      freeScratchBytes: scratch?.freeBytes ?? null,
+      freeDownloadBytes: downloads?.freeBytes ?? null,
+      mediaSlotsFree: processingWorker
+        ? Math.max(0, mediaConcurrency - mediaHeld)
+        : null,
+      // A machine whose storage is held must not be waited for.
+      accepting: storageGuard.mayStartWork(),
+      sabnzbdUrl: downloadsWorker ? (sabnzbdConfig?.baseUrl ?? null) : null,
+    };
+  };
+  const machineHeartbeat = async (starting = false) => {
+    try {
+      await machineRegistry.heartbeat(await describeMachine(), { starting });
+    } catch (error) {
+      console.warn(
+        "[Seyirlik] Could not record this machine in the pool:",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  };
+  const announcesMachine = runWorker && !bridgeWorker;
+  const machineTimer = announcesMachine
+    ? setInterval(() => void machineHeartbeat(), MACHINE_HEARTBEAT_MS)
+    : undefined;
+  machineTimer?.unref();
+
+  /*
+   * Encodes pinned to a machine that has been silent for half a day go to
+   * whichever machine takes them next (`ORPHAN_AFTER_MS`). Any encoder on a
+   * pool runs the sweep; it is one guarded statement, so several at once
+   * release each job once.
+   */
+  const orphanTimer =
+    announcesMachine && inPool && processingWorker
+      ? setInterval(() => {
+          void queue
+            .releaseMachinePins({
+              jobTypes: MACHINE_STICKY_JOB_TYPES,
+              absentForMs: ORPHAN_AFTER_MS,
+            })
+            .then((released) => {
+              for (const job of released) {
+                console.info(
+                  `[Seyirlik] ${job.machine} has been away for 12 hours; its waiting ${job.jobType} ${job.id} may now run on another machine.`,
+                );
+              }
+            })
+            .catch(() => undefined);
+        }, 10 * 60_000)
+      : undefined;
+  orphanTimer?.unref();
+  if (announcesMachine) {
+    void machineHeartbeat(true);
+    if (processingWorker) {
+      // Once, off the startup path: which encoder this machine would use.
+      const detectEncoder = createHardwareDetector(
+        ffmpegPath ?? environment.SEYIRLIK_FFMPEG_PATH ?? "ffmpeg",
+      );
+      const encoderTimer = setTimeout(() => {
+        void detectEncoder()
+          .then((report) => {
+            machineEncoder = `${report.selectedAdapter.hevc}:${report.selected.hevc}`;
+            return machineHeartbeat();
+          })
+          .catch(() => undefined);
+      }, 20_000);
+      encoderTimer.unref();
+    }
+  }
   startup?.complete("processing");
 
   /**
@@ -1989,6 +2277,9 @@ export async function createNativeRuntime({
     }
   };
 
+  // Where the media volume is a Google Drive mount, title folders are moved
+  // and deleted on Drive's side rather than file by file through the mount.
+  const driveFoldersConfig = driveFoldersConfigFromEnvironment(environment);
   const titleRemoval = createTitleRemoval({
     pool,
     mediaRoot,
@@ -1996,6 +2287,9 @@ export async function createNativeRuntime({
     stateRoot: renditionStateRoot,
     registry: renditionRegistry,
     removeImage: (storageKey) => imageStorage.remove(storageKey),
+    ...(driveFoldersConfig
+      ? { driveFolders: createDriveFolders(driveFoldersConfig) }
+      : {}),
     ...(acquisition
       ? {
           cancelAcquisition: (acquisitionId: string) =>
@@ -2103,6 +2397,10 @@ export async function createNativeRuntime({
       sessions,
       passwords: createArgon2PasswordHasher(),
     }),
+    ...createInviteRoutes({
+      invites: createInviteRepository(pool),
+      inviteHashSecret: authConfig.sessionHashSecret,
+    }),
     ...createTaskRoutes({
       queue,
       libraries,
@@ -2137,6 +2435,7 @@ export async function createNativeRuntime({
       ...(tmdb ? { tmdb } : {}),
     }),
     ...createMonitoringRoutes(monitoringRepository),
+    ...createMachineRoutes({ registry: machineRegistry, queue }),
     ...createWantedRoutes(pool, tmdb),
     ...createLibraryAdminRoutes({
       repository: libraryAdminRepository,
@@ -2156,18 +2455,19 @@ export async function createNativeRuntime({
           policies: releasePolicies,
           blocklist: releaseBlocklist,
           episodesOf: seasonEpisodes,
-          missingEpisodes: async (itemId, season) => {
-            const detail = await loadTitleDetail(
-              libraryAdminRepository,
-              missingCatalogue,
-              itemId,
-            );
-            return detail?.kind === "series"
-              ? missingEpisodePlan(detail, season)
-              : null;
-          },
+          missingEpisodes: missingPlanOf,
+          ...(titleIdentity ? { identify: titleIdentity } : {}),
           profileOf: async (itemId) =>
             (await monitoringRepository.readTitle(itemId))?.profileId,
+          seriesByTmdb: async (tmdbId) =>
+            (
+              await pool.query<{ id: string }>(
+                `SELECT id FROM items
+                  WHERE kind = 'series' AND provider_ids->>'tmdb' = $1
+                  ORDER BY date_created LIMIT 1`,
+                [tmdbId],
+              )
+            ).rows[0]?.id,
         })
       : []),
     ...(importing && importStarter
@@ -2242,9 +2542,9 @@ export async function createNativeRuntime({
       mediaRoot,
       workRoot: storageRoles.jobsRoot,
       ...(ffmpegPath ? { ffmpegPath } : {}),
-      // A `light` worker here means encodes run on another machine, whose own
-      // scratch is what a job will spend.
-      processingElsewhere: workerRole === "light",
+      // Encodes may run on another machine, whose own scratch is what a job
+      // will spend: always on a pool, and whenever this one cannot encode.
+      processingElsewhere: inPool || !workerCapabilities.includes("encode"),
       registry: renditionRegistry,
       originalLanguageFor,
       packageIndex,
@@ -2282,6 +2582,22 @@ export async function createNativeRuntime({
 
   const authHandler = createNativeAuthHttpHandler({
     auth,
+    ...(authConfig.turnstile
+      ? {
+          signup: {
+            service: createSignupService({
+              pool,
+              passwords: createArgon2PasswordHasher(),
+              // Keyed apart from session tokens by its own HMAC label.
+              inviteHashSecret: authConfig.sessionHashSecret,
+            }),
+            turnstile: createTurnstileVerifier({
+              secretKey: authConfig.turnstile.secretKey,
+            }),
+            turnstileSiteKey: authConfig.turnstile.siteKey,
+          },
+        }
+      : {}),
     csrfSecret: authConfig.csrfSecret,
     secureCookies: authConfig.secureCookies,
     sessionCookieName: authConfig.sessionCookieName,
@@ -2363,12 +2679,16 @@ export async function createNativeRuntime({
    * not polling something that changes on its own.
    */
   const importReconcileTimer =
-    importing && processingWorker
+    importing && downloadsWorker
       ? setInterval(() => {
           void queue
             .enqueue({
               jobType: IMPORT_JOB_TYPES.reconcile,
-              dedupeKey: IMPORT_JOB_TYPES.reconcile,
+              dedupeKey: perMachineDedupeKey(
+                IMPORT_JOB_TYPES.reconcile,
+                workerName,
+              ),
+              machine: workerName,
             })
             .catch(() => undefined);
         }, IMPORT_RECONCILE_INTERVAL_MS)
@@ -2384,25 +2704,31 @@ export async function createNativeRuntime({
     void queue
       .enqueue({
         jobType: GARBAGE_JOB_TYPES.collect,
-        dedupeKey: GARBAGE_JOB_TYPES.collect,
+        dedupeKey: perMachineDedupeKey(GARBAGE_JOB_TYPES.collect, workerName),
+        machine: workerName,
       })
       .catch(() => undefined);
-  const garbageFirstPass = processingWorker
+  const collectsScratch = processingWorker || downloadsWorker;
+  const garbageFirstPass = collectsScratch
     ? setTimeout(enqueueGarbageCollection, GARBAGE_FIRST_PASS_DELAY_MS)
     : undefined;
   garbageFirstPass?.unref();
-  const garbageTimer = processingWorker
+  const garbageTimer = collectsScratch
     ? setInterval(enqueueGarbageCollection, GARBAGE_INTERVAL_MS)
     : undefined;
   garbageTimer?.unref();
 
   const acquisitionReconcileTimer =
-    acquisition && processingWorker
+    acquisition && downloadsWorker
       ? setInterval(() => {
           void queue
             .enqueue({
               jobType: ACQUISITION_JOB_TYPES.reconcile,
-              dedupeKey: ACQUISITION_JOB_TYPES.reconcile,
+              dedupeKey: perMachineDedupeKey(
+                ACQUISITION_JOB_TYPES.reconcile,
+                workerName,
+              ),
+              machine: workerName,
             })
             .catch(() => undefined);
           // A download the reconciler has just seen finish is imported on a
@@ -2411,7 +2737,11 @@ export async function createNativeRuntime({
             void queue
               .enqueue({
                 jobType: IMPORT_JOB_TYPES.handoff,
-                dedupeKey: IMPORT_JOB_TYPES.handoff,
+                dedupeKey: perMachineDedupeKey(
+                  IMPORT_JOB_TYPES.handoff,
+                  workerName,
+                ),
+                machine: workerName,
               })
               .catch(() => undefined);
           }
@@ -2481,6 +2811,8 @@ export async function createNativeRuntime({
       if (closed) return;
       closed = true;
       if (heartbeatTimer) clearInterval(heartbeatTimer);
+      if (machineTimer) clearInterval(machineTimer);
+      if (orphanTimer) clearInterval(orphanTimer);
       clearInterval(sessionCleanupTimer);
       clearInterval(playbackCleanupTimer);
       syncplay.stop();

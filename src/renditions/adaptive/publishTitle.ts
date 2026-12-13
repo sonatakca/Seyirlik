@@ -111,9 +111,22 @@ async function occupantMediaId(titleRoot: string): Promise<string | null> {
 async function assertTitleRootOwnedBy(
   titleRoot: string,
   mediaId: string,
+  occupantIsLive?: (occupantMediaId: string) => Promise<boolean>,
 ): Promise<void> {
   const occupant = await occupantMediaId(titleRoot);
   if (occupant === null || occupant === mediaId) return;
+  /*
+   * A title whose source was replaced — lost with a drive and downloaded
+   * again, say — gets a new media id, and its old package carries the old
+   * one. That package belongs to nobody any more, and refusing to replace it
+   * would leave the title on its old encode forever. Only an occupant the
+   * registry still knows is another title's content. Without an answer, or
+   * when asking fails, the occupant is assumed to be live.
+   */
+  const live = occupantIsLive
+    ? await occupantIsLive(occupant).catch(() => true)
+    : true;
+  if (!live) return;
   throw new TitleRootConflictError(titleRoot, occupant, mediaId);
 }
 
@@ -271,14 +284,134 @@ async function replicasMatch(
  * Copies one immutable package file without consuming it, resuming a partial
  * destination after checking samples around the resume boundary.
  */
+/**
+ * A destination whose writes wait on a local disk before they leave it.
+ *
+ * The encoding laptop publishes into an rclone mount of Google Drive with a
+ * write-back cache: a file copied into the mount lands in the cache on C:
+ * first and is uploaded after it is closed, at the network's pace. A 38 GB
+ * package copied in at disk speed filled C: in twenty minutes, failed the
+ * publication with EIO and quarantined the mount. The free-space check before
+ * publishing asked Drive, which had room, not the disk the bytes landed on.
+ */
+export interface PublicationCache {
+  /** Free bytes on the volume that holds the cache. */
+  freeBytes(): Promise<number>;
+  /** Files written into the mount and not yet uploaded, queued or sending. */
+  pendingUploads(): Promise<number>;
+  /** Room left free on that volume beyond the file being written. */
+  reserveBytes: number;
+}
+
+/** One cache-backed write at a time across every publication in this process. */
+let cacheTurn: Promise<unknown> = Promise.resolve();
+
+async function inCacheTurn<T>(work: () => Promise<T>): Promise<T> {
+  const previous = cacheTurn;
+  let release!: () => void;
+  cacheTurn = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await previous.catch(() => undefined);
+  try {
+    return await work();
+  } finally {
+    release();
+  }
+}
+
+const CACHE_POLL_MS = 15_000;
+/** rclone evicts uploaded data once a minute; give it a few passes. */
+const CACHE_IDLE_CHECKS = 8;
+/** A queue that has not drained in this long is not going to. */
+const CACHE_MAX_WAIT_MS = 12 * 60 * 60 * 1000;
+
+function cacheFullError(bytes: number, freeBytes: number): Error {
+  const error = new Error(
+    `The Drive cache on this machine has ${(freeBytes / 1e9).toFixed(1)} GB free and nothing left to upload, too little for a ${(bytes / 1e9).toFixed(1)} GB file.`,
+  ) as NodeJS.ErrnoException;
+  error.code = "ENOSPC";
+  return error;
+}
+
+/**
+ * Waits until the cache's volume can take `bytes` and still keep its reserve.
+ *
+ * Uploads in progress free room as they finish and rclone evicts what it has
+ * sent, so while anything is still pending the wait goes on, which slows a
+ * publication to the network's pace instead of filling the disk. When nothing
+ * is pending and there is still no room after rclone has had time to evict, it
+ * fails as out of space, which defers the job rather than quarantining the
+ * mount. A cache that cannot be asked is not waited on.
+ */
+export async function waitForCacheRoom({
+  cache,
+  bytes,
+  signal,
+  pollMs = CACHE_POLL_MS,
+  idleChecks = CACHE_IDLE_CHECKS,
+  maxWaitMs = CACHE_MAX_WAIT_MS,
+  now = Date.now,
+  sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
+}: {
+  cache: PublicationCache;
+  bytes: number;
+  signal?: AbortSignal;
+  pollMs?: number;
+  idleChecks?: number;
+  maxWaitMs?: number;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<unknown>;
+}): Promise<void> {
+  const started = now();
+  let idle = 0;
+  for (;;) {
+    if (signal?.aborted) throw new Error("Publication was interrupted.");
+    let free: number;
+    let pending: number;
+    try {
+      free = await cache.freeBytes();
+      if (free - bytes >= cache.reserveBytes) return;
+      pending = await cache.pendingUploads();
+    } catch {
+      return;
+    }
+    idle = pending > 0 ? 0 : idle + 1;
+    if (idle >= idleChecks || now() - started >= maxWaitMs) {
+      throw cacheFullError(bytes, free);
+    }
+    await sleep(pollMs);
+  }
+}
+
 export async function copyFileResumable(
   from: string,
   to: string,
   options: {
     signal?: AbortSignal;
     onProgress?: (completedBytes: number, totalBytes: number) => void;
+    /** Set when `to` is inside a cache-backed mount; see `PublicationCache`. */
+    cache?: PublicationCache;
   } = {},
 ): Promise<number> {
+  const { cache } = options;
+  if (cache) {
+    return inCacheTurn(async () => {
+      const [source, written] = await Promise.all([
+        stat(from),
+        stat(to).catch(() => null),
+      ]);
+      await waitForCacheRoom({
+        cache,
+        bytes: Math.max(0, source.size - (written?.size ?? 0)),
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      return copyFileResumable(from, to, {
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+      });
+    });
+  }
   const sourceStats = await stat(from);
   if (!sourceStats.isFile())
     throw new Error(`Publication source is not a file: ${from}`);
@@ -402,6 +535,14 @@ export interface PublishTitlePackageInput {
   /** Filesystem commit boundary, shared by activation and recovery. */
   fileSystem?: Pick<typeof import("node:fs/promises"), "rename"> &
     Partial<Pick<typeof import("node:fs/promises"), "rm">>;
+  /** Set when the title folder is inside a cache-backed mount. */
+  cache?: PublicationCache;
+  /**
+   * Whether the media a package already in the title folder was built from
+   * still exists. When it does not, this package may replace that one; when
+   * it is not given, a different occupant always refuses the publish.
+   */
+  occupantIsLive?: (occupantMediaId: string) => Promise<boolean>;
 }
 
 /**
@@ -554,6 +695,8 @@ export async function publishTitlePackage({
   destinationReserveBytes = 0,
   retainIncomingAfterPublish = false,
   fileSystem = { rename },
+  cache,
+  occupantIsLive,
 }: PublishTitlePackageInput): Promise<PublishTitlePackageResult> {
   const plan = planTitleLayout(metadata);
   /*
@@ -604,7 +747,7 @@ export async function publishTitlePackage({
     ],
     onProgress,
   );
-  await assertTitleRootOwnedBy(titleRoot, metadata.mediaId);
+  await assertTitleRootOwnedBy(titleRoot, metadata.mediaId, occupantIsLive);
   // Existing readers retain their root. A replacement is built separately and
   // activated by one atomic file rename, never by retiring their live folders.
   const previous = await readTitlePackageManifest(titleRoot);
@@ -685,6 +828,7 @@ export async function publishTitlePackage({
         absolute(staging, published.mediaPath),
         {
           ...(signal ? { signal } : {}),
+          ...(cache ? { cache } : {}),
           onProgress: (completed) =>
             progress.update(step, previous + completed),
         },
@@ -1097,6 +1241,20 @@ async function swapPublishedDirectories(
   await rm(retired, { recursive: true, force: true }).catch(() => undefined);
 }
 
+/**
+ * What `link` answers on a volume with no hard links at all: `ENOTSUP` from the
+ * rclone Google Drive mount (WinFsp), `EISDIR` from exFAT, `EXDEV` across
+ * mounts. `EPERM` is left out because Windows also means a sharing violation
+ * by it.
+ */
+function hardLinksUnsupported(error: unknown): boolean {
+  const { code, syscall } = (error ?? {}) as NodeJS.ErrnoException;
+  return (
+    syscall === "link" &&
+    ["ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EISDIR", "EXDEV"].includes(code ?? "")
+  );
+}
+
 async function pathExists(candidate: string): Promise<boolean> {
   try {
     await stat(candidate);
@@ -1160,9 +1318,12 @@ export async function publishAdditionalRenditions({
   destinationReserveBytes = 0,
   retainIncomingAfterPublish = false,
   fileSystem = { rename },
+  cache,
 }: {
   workVersionRoot: string;
   titleRoot: string;
+  /** Set when the title folder is inside a cache-backed mount. */
+  cache?: PublicationCache;
   /** The published package's own build record, read from disk. */
   existing: AdaptivePackageMetadata;
   /** Newly encoded renditions, in the packager's work layout. */
@@ -1175,13 +1336,15 @@ export async function publishAdditionalRenditions({
   signal?: AbortSignal;
   destinationReserveBytes?: number;
   retainIncomingAfterPublish?: boolean;
-  fileSystem?: Pick<typeof import("node:fs/promises"), "rename">;
+  fileSystem?: Pick<typeof import("node:fs/promises"), "rename"> &
+    Partial<Pick<typeof import("node:fs/promises"), "link">>;
 }): Promise<{
   manifest: TitlePackageManifest;
   plan: TitleLayoutPlan;
   incomingDirectory: string;
   publishedRoot?: string;
 }> {
+  const linkFile = fileSystem.link ?? link;
   const publicationTitleRoot = titleRoot;
   titleRoot = await resolvePublishedTitleRoot(titleRoot);
   /*
@@ -1272,7 +1435,11 @@ export async function publishAdditionalRenditions({
   // Reuse immutable bytes on the same filesystem. All modifications below use
   // write-then-rename, so these links never permit a write into an old reader's
   // files. Unsupported links fail before the active pointer changes.
-  const clone = async (source: string, destination: string): Promise<void> => {
+  const clone = async (
+    source: string,
+    destination: string,
+    place: (from: string, to: string) => Promise<unknown>,
+  ): Promise<void> => {
     await mkdir(destination, { recursive: true });
     for (const entry of await readdir(source, { withFileTypes: true })) {
       if (
@@ -1282,28 +1449,88 @@ export async function publishAdditionalRenditions({
         continue;
       const from = path.join(source, entry.name);
       const to = path.join(destination, entry.name);
-      if (entry.isDirectory()) await clone(from, to);
-      else if (entry.isFile())
-        await link(from, to).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== "EEXIST") throw error;
-        });
+      if (entry.isDirectory()) await clone(from, to, place);
+      else if (entry.isFile()) await place(from, to);
       else
         throw new Error(
           "A published package contains an unsupported filesystem entry.",
         );
     }
   };
-  for (const directory of [
+  const packageDirectories = [
     TITLE_VIDEO_DIRECTORY,
     TITLE_AUDIO_DIRECTORY,
     TITLE_SUBTITLE_DIRECTORY,
     TITLE_PACKAGE_DIRECTORY,
-  ]) {
-    const source = path.join(titleRoot, directory);
-    if (await pathExists(source))
-      await clone(source, path.join(generationRoot, directory));
+  ];
+  const cloneGeneration = async (
+    place: (from: string, to: string) => Promise<unknown>,
+  ) => {
+    for (const directory of packageDirectories) {
+      const source = path.join(titleRoot, directory);
+      if (await pathExists(source))
+        await clone(source, path.join(generationRoot, directory), place);
+    }
+  };
+  /*
+   * The Google Drive mount (rclone/WinFsp) and exFAT have no hard links, so the
+   * generation cannot reuse the published bytes. Copying them would move the
+   * whole package (42 GB for a 4K film) to add one subtitle. When this run only
+   * adds renditions, it does not need a generation at all: every file the live
+   * master references stays exactly where it is, the new files land at paths
+   * nothing references yet, and the master is replaced last and atomically, so
+   * a reader holding either master finds every file it names. Only a run that
+   * replaces a published rendition must copy, because overwriting that file in
+   * place is what generations exist to prevent.
+   */
+  let inPlace = false;
+  try {
+    await cloneGeneration((from, to) =>
+      linkFile(from, to).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "EEXIST") throw error;
+      }),
+    );
+  } catch (error) {
+    if (!hardLinksUnsupported(error)) throw error;
+    const replacesPublished = [
+      ...existing.videoRenditions,
+      ...existing.audioRenditions,
+      ...(existing.subtitleRenditions ?? []),
+    ].some((rendition) => replaced.has(rendition.id));
+    if (!replacesPublished) {
+      inPlace = true;
+      // Never activated: the live root was checked above to be another folder.
+      await rm(generationRoot, { recursive: true, force: true });
+      await rmdir(path.dirname(generationRoot)).catch(() => undefined);
+    } else {
+      // A resumed copy has already placed some of these bytes.
+      let keptBytes = 0;
+      await cloneGeneration(async (from, to) => {
+        const [source, copied] = await Promise.all([
+          stat(from),
+          stat(to).catch(() => null),
+        ]);
+        keptBytes += Math.max(0, source.size - (copied?.size ?? 0));
+      });
+      if (
+        destinationFreeBytes - addedBytes - keptBytes <
+        destinationReserveBytes
+      ) {
+        const error = new Error(
+          "The final media volume has no hard links and not enough free space to copy the package for this replacement.",
+        ) as NodeJS.ErrnoException;
+        error.code = "ENOSPC";
+        throw error;
+      }
+      await cloneGeneration((from, to) =>
+        copyFileResumable(from, to, {
+          ...(signal ? { signal } : {}),
+          ...(cache ? { cache } : {}),
+        }),
+      );
+    }
   }
-  titleRoot = generationRoot;
+  if (!inPlace) titleRoot = generationRoot;
   const publishedById = new Map<string, { media: string; playlist: string }>();
   for (const group of [plan.video, plan.audio, plan.subtitle]) {
     for (const entry of group) {
@@ -1337,6 +1564,7 @@ export async function publishAdditionalRenditions({
       const stagedMedia = path.join(staging, ...target.media.split("/"));
       await copyFileResumable(sourceMedia, stagedMedia, {
         ...(signal ? { signal } : {}),
+        ...(cache ? { cache } : {}),
       });
       await rename(stagedMedia, destinationMedia);
     }
@@ -1530,20 +1758,23 @@ export async function publishAdditionalRenditions({
   );
   progress.complete("master-playlist");
 
-  const pointer = path.join(publicationTitleRoot, PUBLICATION_POINTER);
-  const pendingPointer = path.join(staging, ".current.pending");
-  await writeFile(
-    pendingPointer,
-    `${JSON.stringify({ schemaVersion: 1, generation })}\n`,
-    "utf8",
-  );
-  const pointerFile = await open(pendingPointer, "r+");
-  try {
-    await pointerFile.sync();
-  } finally {
-    await pointerFile.close();
+  // In place, the master rename above was the commit and the pointer stays.
+  if (!inPlace) {
+    const pointer = path.join(publicationTitleRoot, PUBLICATION_POINTER);
+    const pendingPointer = path.join(staging, ".current.pending");
+    await writeFile(
+      pendingPointer,
+      `${JSON.stringify({ schemaVersion: 1, generation })}\n`,
+      "utf8",
+    );
+    const pointerFile = await open(pendingPointer, "r+");
+    try {
+      await pointerFile.sync();
+    } finally {
+      await pointerFile.close();
+    }
+    await fileSystem.rename(pendingPointer, pointer);
   }
-  await fileSystem.rename(pendingPointer, pointer);
 
   if (!retainIncomingAfterPublish) {
     await cleanupPublicationIncoming(

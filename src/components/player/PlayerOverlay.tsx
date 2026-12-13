@@ -41,6 +41,12 @@ interface PlayerOverlayProps {
     backward: SeekFeedbackItem;
     forward: SeekFeedbackItem;
   };
+  /**
+   * `sahne` draws its own bar and play button in the room around the picture,
+   * so it keeps from this overlay only the notice, the seek feedback and the
+   * centre while it is busy (loading, or waiting for the party).
+   */
+  chrome?: "classic" | "sahne";
 }
 
 const PLAY_PAUSE_ICON_SWAP_DURATION_MS = 111;
@@ -99,6 +105,7 @@ export function PlayerOverlay({
   onControlsHoverStart,
   onControlsHoverEnd,
   seekFeedback,
+  chrome = "classic",
 }: PlayerOverlayProps) {
   const { t } = useLanguage();
   const shouldReduceMotion = useReducedMotion();
@@ -172,6 +179,7 @@ export function PlayerOverlay({
   return (
     <>
       <div
+        style={chrome === "sahne" ? { display: "none" } : undefined}
         className={`seyirlik-player-chrome seyirlik-player-top-chrome pointer-events-none absolute inset-x-0 top-0 z-30 px-[max(0.65rem,env(safe-area-inset-left))] pb-8 pt-[max(0.55rem,env(safe-area-inset-top))] sm:px-[max(1rem,env(safe-area-inset-left))] sm:pb-16 sm:pt-[max(1rem,env(safe-area-inset-top))] ${
           visible
             ? "seyirlik-player-chrome--visible"
@@ -351,12 +359,15 @@ export function PlayerOverlay({
         onMouseLeave={onControlsHoverEnd}
         onPointerEnter={onControlsHoverStart}
         onPointerLeave={onControlsHoverEnd}
-        className={`seyirlik-player-center-toggle absolute left-1/2 top-1/2 z-20 flex shrink-0 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center bg-transparent text-white shadow-none focus:outline-none focus:ring-0 focus:ring-[var(--accent)] ${
+        tabIndex={chrome === "sahne" ? -1 : undefined}
+        className={`seyirlik-player-center-toggle absolute left-1/2 top-1/2 z-20 flex shrink-0 ${chrome === "sahne" ? "pointer-events-none" : ""} -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center bg-transparent text-white shadow-none focus:outline-none focus:ring-0 focus:ring-[var(--accent)] ${
           isPlayPauseLoading
             ? "h-28 w-28 sm:h-36 sm:w-36"
             : "h-16 w-16 hover:scale-110 sm:h-20 sm:w-20"
         } ${
-          visible || !isPlaying || isPlayPausePending || isPlayPauseLoading
+          (chrome === "sahne"
+            ? isPlayPausePending || isPlayPauseLoading
+            : visible || !isPlaying || isPlayPausePending || isPlayPauseLoading)
             ? "seyirlik-player-center-toggle--visible scale-100 opacity-100"
             : "seyirlik-player-center-toggle--hidden pointer-events-none scale-0 opacity-0"
         }`}
@@ -393,7 +404,10 @@ export function PlayerOverlay({
             >
               <LoadingRing size={80} stroke={2.5} />
             </motion.span>
-          ) : (
+          ) : chrome === "sahne" ? null : (
+            // Sahne keeps only the loading mark here: play and pause live on
+            // its deck, and drawing them here, even while the mark fades out,
+            // put a button on the picture.
             <motion.span
               key="play-pause"
               data-testid="player-play-pause-state"

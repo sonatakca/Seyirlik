@@ -94,7 +94,16 @@ for different releases, in both directions.
 
 Rejections are explicit and nothing is dropped: `title-mismatch`, `wrong-year`,
 `wrong-season`, `wrong-episode`, `wrong-kind`, `quality-not-allowed`,
-`quality-unknown`, `below-format-score`, `upgrade-not-wanted`.
+`quality-unknown`, `below-format-score`, `incomplete-pack`,
+`upgrade-not-wanted`.
+
+A whole series is a target of its own (`kind: "series"`, no season). It takes
+a release that names its seasons as packs (`S01-S10`) and holds every season
+still missing, or one that names none and says it is complete. One season, an
+episode, or a release that names no season and does not say so is refused. A
+pack of either kind that calls itself incomplete is refused as
+`incomplete-pack`: taking it stops the episode search that would have filled
+its gaps.
 
 A year may differ by one — a December release is routinely tagged with the
 following year by one indexer and the previous by another. Two years apart is a
@@ -142,8 +151,10 @@ releases carry original or English names: NZBgeek finds nothing for
 "The Dark Knight" and "Joker Folie a Deux". So the typed title is looked up on
 TMDB in Turkish and in English at once (`titleIdentity.ts`), or taken from an
 optional `tmdbId` when the linking page already knows it. A film is then
-searched by its IMDb id; failing that, or for a series, by its English, then
-original, then typed name, folded to plain letters with punctuation removed.
+searched by its IMDb id; failing that, or for a series, by its original, then
+English name, folded to plain letters with punctuation removed. The Turkish
+name is never searched once TMDB has identified the title; the typed words are
+searched only when it has not.
 Every name the title goes by is accepted when a release is matched to it. The
 response says what happened — `resolved` (or `null`, searched as typed),
 `alternatives` (other titles the same words could mean, offered rather than

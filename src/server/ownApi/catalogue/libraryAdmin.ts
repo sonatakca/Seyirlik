@@ -10,6 +10,7 @@
  * described by what its episodes hold. Aliases are code-owned SQL identifiers.
  */
 import type { DatabaseExecutor } from "../database/databaseTypes";
+import { otherSearchNames } from "./searchNames";
 import type { TmdbClient } from "../metadata/tmdbClient";
 import {
   resolveEpisodeMonitoring,
@@ -18,7 +19,11 @@ import {
 import { normalizeLanguage } from "../../../renditions/processing/languages";
 import type { ProcessingPackageState } from "../processing/packageIndex";
 import { importUnderWaySql } from "../imports/importLanding";
-import { MEDIA_STATUS_SQL, mediaAvailableSql } from "./mediaAvailability";
+import {
+  MEDIA_STATUS_SQL,
+  itemHeldSql,
+  mediaAvailableSql,
+} from "./mediaAvailability";
 
 export type LibraryTitleKind = "movie" | "series" | "book";
 
@@ -53,6 +58,8 @@ export interface LibraryTitle extends HoldingFacts {
   episodeCount: number;
   availableEpisodeCount: number;
   artwork: TitleArtwork;
+  /** Its other names (original, other languages, added), for the list's search. */
+  searchNames: string[];
 }
 
 /** What a poster needs: the cover and logo as stored, and where the logo sits. */
@@ -209,9 +216,14 @@ type TitleRow = HoldingRow & {
   imdbId: string | null;
   episodeCount: number;
   availableEpisodeCount: number;
+  originalTitle: string | null;
+  localizedTitles: Record<string, string> | null;
+  searchAliases: string[] | null;
 };
 
 const TITLE_SELECT = `SELECT item.id, item.kind, item.title, item.production_year AS year, item.desired,
+    item.original_title AS "originalTitle", item.localized_titles AS "localizedTitles",
+    item.search_aliases AS "searchAliases",
     item.provider_ids->>'tmdb' AS "tmdbId", item.provider_ids->>'imdb' AS "imdbId",
     (SELECT count(*)::int FROM items e WHERE e.series_id = item.id AND e.kind = 'episode') AS "episodeCount",
     (SELECT count(*)::int FROM items e WHERE e.series_id = item.id AND e.kind = 'episode'
@@ -251,6 +263,12 @@ function toTitle(row: TitleRow, coverPresent: boolean): LibraryTitle {
             },
       missing: !coverPresent,
     },
+    searchNames: otherSearchNames(
+      row.title,
+      row.originalTitle,
+      row.localizedTitles,
+      row.searchAliases,
+    ),
     ...holding(row),
   };
 }
@@ -308,7 +326,7 @@ export function createLibraryAdminRepository(
         `SELECT DISTINCT series.id FROM items series
          JOIN items episode ON episode.series_id = series.id AND episode.kind = 'episode'
          WHERE series.kind = 'series' AND series.provider_ids ? 'tmdb'
-           AND EXISTS (SELECT 1 FROM media_files f WHERE f.item_id = episode.id AND f.missing_since IS NULL)
+           AND ${itemHeldSql("episode")}
            AND NOT EXISTS (SELECT 1 FROM item_images thumb WHERE thumb.item_id = episode.id AND thumb.image_type = 'thumb')`,
       );
       return [
@@ -373,8 +391,9 @@ export function createLibraryAdminRepository(
 
     /**
      * Downloads and imports that name the series itself rather than an
-     * episode: a season pack, or an episode the catalogue has no row for yet.
-     * A null episode covers the whole season.
+     * episode: a whole-series or season pack, or an episode the catalogue has
+     * no row for yet. A null episode covers the whole season, and a null
+     * season every season.
      */
     async seriesWork(seriesId: string) {
       const result = await db.query<{
@@ -384,12 +403,12 @@ export function createLibraryAdminRepository(
       }>(
         `SELECT 'downloading' AS stage, a.target_season AS season, a.target_episode AS episode
            FROM acquisitions a
-          WHERE a.target_item_id = $1 AND a.target_kind IN ('season', 'episode')
+          WHERE a.target_item_id = $1 AND a.target_kind IN ('series', 'season', 'episode')
             AND a.state NOT IN ('downloaded', 'cancelled', 'superseded', 'failed')
          UNION ALL
          SELECT 'importing', imp.target_season, imp.target_episode
            FROM imports imp
-          WHERE imp.target_item_id = $1 AND imp.target_kind IN ('season', 'episode')
+          WHERE imp.target_item_id = $1 AND imp.target_kind IN ('series', 'season', 'episode')
             AND ${importUnderWaySql("imp")}`,
         [seriesId],
       );
@@ -647,7 +666,7 @@ export async function loadTitleDetail(
     if (episode.hasMedia) continue;
     for (const work of seriesWork) {
       if (
-        work.season === episode.seasonNumber &&
+        (work.season === null || work.season === episode.seasonNumber) &&
         (work.episode === null || work.episode === episode.episodeNumber)
       )
         episode[work.stage] += 1;

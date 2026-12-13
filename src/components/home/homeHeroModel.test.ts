@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   COPY_ROWS,
   HERO_MOTION,
@@ -22,6 +22,9 @@ import {
   slotPlacement,
   stagePlacement,
   tallFootGradient,
+  tuneHeroMotion,
+  miniatureArtworkUrl,
+  miniatureCover,
 } from "./homeHeroModel";
 
 const DESKTOP_SIZES = [
@@ -160,10 +163,37 @@ describe("the queue sliding as a row", () => {
   );
 });
 
+afterEach(() => tuneHeroMotion({}));
+
 describe("layout", () => {
   it.each(DESKTOP_SIZES)(
-    "keeps copy, centre dock and previews apart with the title above its facts ($width)",
+    "centres the title over its overview, with no facts, and stands the dock on the left level with the queue ($width)",
     (stage) => {
+      const layout = heroLayout(stage);
+      const slots = queueSlots(stage);
+      const dock = heroDock(stage);
+      const queueFoot = stage.height - (slots[0]!.y + slots[0]!.height);
+      expect(layout.align).toBe("centre");
+      expect(layout.title.left + layout.title.width / 2).toBeCloseTo(
+        stage.width / 2,
+      );
+      expect(layout.copy.left + layout.copy.width / 2).toBeCloseTo(
+        stage.width / 2,
+      );
+      expect(layout.showFacts).toBe(false);
+      expect(dock.left).toBeLessThan(layout.title.left);
+      expect(layout.dockFoot).toBeCloseTo(queueFoot);
+      expect(dock.left + dock.width).toBeLessThan(layout.title.left);
+      expect(layout.title.left + layout.title.width).toBeLessThan(slots[0]!.x);
+      const titleTop = stage.height - layout.title.bottom - layout.title.height;
+      expect(titleTop - layout.overviewLift).toBeGreaterThan(96);
+    },
+  );
+
+  it.each(DESKTOP_SIZES)(
+    "keeps copy, centre dock and previews apart with the title above its copy ($width)",
+    (stage) => {
+      tuneHeroMotion({ titlePlace: "left", dockPlace: "centre" });
       const layout = heroLayout(stage);
       const slots = queueSlots(stage);
       const queueBottom = stage.height - (slots[0]!.y + slots[0]!.height);
@@ -174,9 +204,8 @@ describe("layout", () => {
       );
       expect((stage.width + dock.width) / 2).toBeLessThan(slots[0]!.x);
       expect(layout.copy.left + layout.copy.width).toBeLessThan(slots[0]!.x);
-      expect(layout.title.bottom).toBeGreaterThan(
-        layout.copy.bottom + layout.copy.height,
-      );
+      expect(layout.showFacts).toBe(false);
+      expect(layout.title.bottom).toBeGreaterThan(layout.copy.bottom);
       const titleTop = stage.height - layout.title.bottom - layout.title.height;
       expect(titleTop).toBeGreaterThan(stage.height * 0.2);
       // With the overview open, the risen title still clears the top bar.
@@ -350,7 +379,9 @@ describe("a title page's dock", () => {
       expect(dock.left + dock.width).toBe(last.x + last.width);
       expect(dock.left + dock.width).toBe(stage.width - layout.copy.left);
       expect(layout.copy.left + layout.copy.width).toBeLessThan(dock.left);
-      expect(heroDock(stage).left).toBe((stage.width - dock.width) / 2);
+      expect(layout.align).toBe("left");
+      expect(layout.dockFoot).toBeNull();
+      expect(layout.showFacts).toBe(true);
     },
   );
 });
@@ -385,5 +416,22 @@ describe("rounded travelling backdrops", () => {
   it("matches the preview and stage corners at both endpoints", () => {
     expect(heroFrameRadius(0.136, 0.136) * 0.136).toBeCloseTo(12);
     expect(heroFrameRadius(1, 0.136)).toBe(16);
+  });
+});
+
+describe("the miniature's own copy of the artwork", () => {
+  it("asks for the variant width a slot draws near its own size", () => {
+    const url =
+      "/ownAPI/v1/items/a/images/backdrop?tag=t&maxWidth=1920&variant=webp-v1";
+    // 300 px slot × density 2 (jsdom reports 1) × headroom.
+    expect(miniatureArtworkUrl(url, 300)).toMatch(/maxWidth=(520|900)&/);
+    expect(miniatureArtworkUrl(url, 300)).toContain("variant=webp-v1");
+  });
+
+  it("covers the full artwork in a slot and is gone well before the stage", () => {
+    expect(miniatureCover(0.17, 0.17)).toBe(1);
+    expect(miniatureCover(0.2, 0.17)).toBe(1);
+    expect(miniatureCover(0.6, 0.17)).toBe(0);
+    expect(miniatureCover(1, 0.17)).toBe(0);
   });
 });

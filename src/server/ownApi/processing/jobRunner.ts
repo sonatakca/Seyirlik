@@ -7,7 +7,10 @@ import {
   replaceableScratchPackageBytes,
   packageAdaptiveRendition,
 } from "../../../renditions/adaptive/packager";
-import { cleanupPublicationIncoming } from "../../../renditions/adaptive/publishTitle";
+import {
+  cleanupPublicationIncoming,
+  type PublicationCache,
+} from "../../../renditions/adaptive/publishTitle";
 import { besideTitleRoot } from "../../../renditions/adaptive/titleRoot";
 import {
   SUPPORTED_VIDEO_EXTENSIONS,
@@ -239,6 +242,11 @@ export interface ProcessingJobRunnerDeps {
    */
   driveUploads?: DriveUploadTracker;
   /**
+   * The local cache that publication into the Drive mount writes through, so
+   * a package waits for room on it rather than filling the disk.
+   */
+  publicationCache?: PublicationCache;
+  /**
    * What to do when part of a source cannot be read at all.
    *
    * Defaults to the deployment's environment setting, which itself defaults to
@@ -458,6 +466,7 @@ export function createProcessingJobRunner(deps: ProcessingJobRunnerDeps) {
     scratchIdentityProbe,
     epochTargetSeconds,
     driveUploads,
+    publicationCache,
     sourceDamagePolicy = sourceDamagePolicyFromEnvironment(),
     stalls = stallThresholds(),
     originalLanguageFor,
@@ -809,6 +818,13 @@ export function createProcessingJobRunner(deps: ProcessingJobRunnerDeps) {
       state: "running",
       startedAt: new Date(),
       finishedAt: null,
+      /*
+       * The machine is recorded the moment an attempt starts, not at planning.
+       * On a pool, `findInterrupted` and `listPaused` use it to tell this
+       * machine's abandoned work from another machine's live work, and an
+       * attempt that dies before planning would otherwise belong to nobody.
+       */
+      ...(workerName ? { processedBy: workerName } : {}),
       stageProgress: 0,
       overallProgress: 0,
       speed: null,
@@ -1762,6 +1778,18 @@ export function createProcessingJobRunner(deps: ProcessingJobRunnerDeps) {
             ? { expectedScratchIdentity: job.scratchIdentity }
             : {}),
           retainWorkspaceAfterPublish: true,
+          ...(publicationCache ? { publicationCache } : {}),
+          /*
+           * A title folder holding a package built from a source the registry
+           * no longer knows — the title was downloaded again after its old
+           * source was lost — is this title's to replace. Any occupant the
+           * registry still lists is another title's, and still refuses.
+           */
+          occupantIsLive: async (occupantMediaId) =>
+            findRegistryItemById(
+              await registryStore.read(),
+              occupantMediaId,
+            ) !== undefined,
           ...(epochTargetSeconds === undefined ? {} : { epochTargetSeconds }),
           /*
            * What to do about a source that cannot be read. Passed explicitly
@@ -2401,11 +2429,19 @@ export function createProcessingJobRunner(deps: ProcessingJobRunnerDeps) {
               }
 
               case "subtitle-progress": {
+                const previous = live.subtitles;
                 live.subtitles = event.progress;
                 const global = advance("subtitles", event.progress.fraction);
-                // Each sample is a track starting or finishing: all of them
-                // are state changes, and there are only a handful.
-                publishLiveThrottled(true);
+                // A track starting or finishing goes out at once; the read
+                // position of a running track waits its turn.
+                const stateChanged =
+                  previous === undefined ||
+                  previous.tracks.length !== event.progress.tracks.length ||
+                  previous.tracks.some(
+                    (track, index) =>
+                      track.state !== event.progress.tracks[index]?.state,
+                  );
+                publishLiveThrottled(stateChanged);
                 if (Date.now() - lastPersistMs >= PERSIST_INTERVAL_MS) {
                   lastPersistMs = Date.now();
                   void store

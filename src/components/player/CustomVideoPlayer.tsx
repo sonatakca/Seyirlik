@@ -1,3 +1,4 @@
+import { useActiveFilePart } from "./useActiveFilePart";
 import {
   useCallback,
   useEffect,
@@ -33,10 +34,18 @@ import type {
 import { getCachedSession } from "../../lib/authStorage";
 import { useShowPlaybackDetails } from "../../lib/playbackDetailsVisibility";
 import {
+  formatRuntime,
   formatTemplate,
   getDisplayTitle,
   getItemSubtitle,
 } from "../../lib/format";
+import { isTypingTarget } from "../../lib/keyboardShortcuts";
+import {
+  carrySahneLobby,
+  dropSahneLobbyCarry,
+  peekSahneLobbyCarry,
+  usePlayerUi,
+} from "../../lib/playerUi";
 import { getMediaOwnerRouteForItem } from "../../lib/routes";
 import { getEpisodeDisplayMetadata } from "../../lib/episodeMetadataPreferences";
 import {
@@ -57,6 +66,19 @@ import type {
   PlaybackSourceSettings,
 } from "../../lib/types";
 import { PlayerControls } from "./PlayerControls";
+import { PlayerQueuePanel } from "./PlayerQueuePanel";
+import { PlayerSettingsPanel } from "./PlayerSettingsPanel";
+import { SahneChrome } from "./sahne/SahneChrome";
+import { SahneGlow } from "./sahne/SahneGlow";
+import { useSahneParty } from "./sahne/sahneParty";
+import {
+  rectFor,
+  sahneLayout,
+  SAHNE_LOBBY_IDLE_MS,
+  SAHNE_RADIUS,
+  stageTransform,
+  type SahneMode,
+} from "./sahne/sahneGeometry";
 import { PlayerErrorOverlay } from "./PlayerErrorOverlay";
 import { PlayerOverlay } from "./PlayerOverlay";
 import { PlaybackInfoButton } from "./PlaybackInfoButton";
@@ -161,6 +183,11 @@ import {
   supportsPictureInPicture,
   togglePictureInPicture,
 } from "./pictureInPicture";
+import {
+  enterNativeFullscreen,
+  supportsElementFullscreen,
+  supportsNativeFullscreen,
+} from "./nativeFullscreen";
 import {
   readStoredVideoFit,
   storeVideoFit,
@@ -310,6 +337,7 @@ export function CustomVideoPlayer({
    */
   const videoRef = deck.videoRef;
   const deckEpoch = deck.deckEpoch;
+  const activeFilePart = useActiveFilePart(videoRef, deckEpoch, item);
   activeDeckElementRef.current = () => videoRef.current;
   /**
    * Pulled out individually because `deck` itself is a fresh object on every
@@ -444,6 +472,33 @@ export function CustomVideoPlayer({
   const [isSubtitleEditMode, setIsSubtitleEditMode] = useState(false);
   const [areControlsManuallyHidden, setAreControlsManuallyHidden] =
     useState(false);
+  /*
+   * Sahne, the stage player: chosen per device, never on a phone, where a
+   * picture stepped back into a room would be too small to watch.
+   */
+  const [playerUi] = usePlayerUi();
+  const isSahne =
+    playerUi === "sahne" &&
+    !(
+      Math.min(viewport.width, viewport.height) < 640 &&
+      Math.max(viewport.width, viewport.height) < 1024
+    );
+  // Chosen from the previous episode's lobby, this one opens in its lobby.
+  const [isSahneLobbyOpen, setIsSahneLobbyOpen] = useState(
+    () => playerUi === "sahne" && peekSahneLobbyCarry(item.Id) !== null,
+  );
+  // The same, when the page hands this player a new episode in place.
+  const [sahneLobbyItemId, setSahneLobbyItemId] = useState(item.Id);
+  if (sahneLobbyItemId !== item.Id) {
+    setSahneLobbyItemId(item.Id);
+    if (playerUi === "sahne" && peekSahneLobbyCarry(item.Id)) {
+      setIsSahneLobbyOpen(true);
+    }
+  }
+  /** Opened by itself after a quiet pause, so playing again closes it. */
+  const sahneLobbyAutoRef = useRef(false);
+  /** A press that only closed a panel must not also step the room back. */
+  const sahnePanelAtPressRef = useRef(false);
   const [isViewModeEnabled, setIsViewModeEnabled] = useState(false);
   const [isViewModeCursorVisible, setIsViewModeCursorVisible] = useState(true);
   const [checkpointSeconds, setCheckpointSeconds] = useState<number | null>(
@@ -494,7 +549,11 @@ export function CustomVideoPlayer({
   );
 
   const controlsShouldStayVisible =
-    isSettingsOpen || isQueueOpen || isPlaybackInfoOpen || isPartyWatchOpen;
+    isSettingsOpen ||
+    isQueueOpen ||
+    isPlaybackInfoOpen ||
+    isPartyWatchOpen ||
+    (isSahne && isSahneLobbyOpen);
 
   const {
     areControlsVisible,
@@ -618,6 +677,42 @@ export function CustomVideoPlayer({
     setIsViewModeEnabled(false);
     revealPlayerChrome();
   }, [clearViewModeCursorHideTimer, revealPlayerChrome]);
+
+  const setSahneLobby = useCallback((open: boolean, auto = false) => {
+    sahneLobbyAutoRef.current = open && auto;
+    // Leaving the lobby is leaving it for the next episode too.
+    if (!open) dropSahneLobbyCarry();
+    setIsSahneLobbyOpen(open);
+  }, []);
+
+  /*
+   * Sahne steps back one level at a time, at once: lobby, then controls, then
+   * the picture alone. The pointer is ignored for a third of a second after,
+   * so the hand settling from the click does not call the controls straight
+   * back; after that any movement, a single pixel, brings them.
+   */
+  const sahneStepBack = useCallback(() => {
+    if (isSahneLobbyOpen) {
+      setSahneLobby(false);
+      return;
+    }
+    setIsSettingsOpen(false);
+    setIsQueueOpen(false);
+    setIsPlaybackInfoOpen(false);
+    setIsPartyWatchOpen(false);
+    setAreControlsManuallyHidden(true);
+    releaseControlsHover();
+    suppressMouseMoveUntilRef.current = Date.now() + 320;
+  }, [isSahneLobbyOpen, releaseControlsHover, setSahneLobby]);
+
+  useEffect(() => {
+    if (!isSahne) setSahneLobby(false);
+  }, [isSahne, setSahneLobby]);
+
+  // Playing again closes a lobby that opened by itself.
+  useEffect(() => {
+    if (progress.isPlaying && sahneLobbyAutoRef.current) setSahneLobby(false);
+  }, [progress.isPlaying, setSahneLobby]);
 
   const toggleCheckpointMode = useCallback(() => {
     if (checkpointSeconds === null) {
@@ -802,6 +897,15 @@ export function CustomVideoPlayer({
   const [autoAnchorHeight, setAutoAnchorHeight] = useState<number | undefined>(
     undefined,
   );
+  /**
+   * What the adaptive engine's own policy says Auto would pick from the link
+   * right now (see `getAutoTargetHeight`), refreshed whenever the picture's
+   * rung changes or the menu opens. The rung on screen can be a one-fragment
+   * rescue or a seek's first fetch, so it is a poor anchor for the modes.
+   */
+  const [policyAnchorHeight, setPolicyAnchorHeight] = useState<
+    number | undefined
+  >(undefined);
   const [activeAdaptiveHeight, setActiveAdaptiveHeight] = useState<
     number | null
   >(null);
@@ -1389,7 +1493,11 @@ export function CustomVideoPlayer({
       return null;
     }
 
-    const containerBounds = container.getBoundingClientRect();
+    // Inside Sahne's stage the box is scaled with the picture; the preview is
+    // drawn in the same scaled box, so it needs the unscaled size.
+    const containerBounds = isSahne
+      ? { width: container.offsetWidth, height: container.offsetHeight }
+      : container.getBoundingClientRect();
     const videoAspect =
       loadedVideoAspectRatio ??
       getVideoAspectRatioFromElement(video) ??
@@ -1428,6 +1536,7 @@ export function CustomVideoPlayer({
     videoFit,
     viewport.height,
     viewport.width,
+    isSahne,
   ]);
 
   useEffect(() => {
@@ -1607,6 +1716,11 @@ export function CustomVideoPlayer({
     hasAutoPlayedNextRef.current = false;
   }, [activeSource.id, activeSource.url]);
 
+  /**
+   * The page's own player, full screen: our controls, subtitles overlay and
+   * panels, stretched over the screen. Apple's player is the separate
+   * `handleEnterNativeFullscreen` below; neither falls back to the other.
+   */
   const toggleFullscreen = useCallback(() => {
     const container = containerRef.current;
 
@@ -1619,30 +1733,51 @@ export function CustomVideoPlayer({
       return;
     }
 
-    if (document.fullscreenEnabled && container.requestFullscreen) {
+    if (supportsElementFullscreen(container)) {
       // On iPad this is also what makes going home start Picture in Picture:
       // WebKit holds the playing video inside a full-screen element ready for it.
       void container.requestFullscreen();
-      return;
     }
+  }, []);
 
-    // iPhone Safari cannot put an element in full screen, only the video
-    // itself, in the system player. That player is also the only way an
-    // iPhone starts Picture in Picture by itself when the viewer goes home.
-    const video = videoRef.current as
-      | (HTMLVideoElement & { webkitEnterFullscreen?: () => void })
-      | null;
+  /**
+   * Apple's full-screen player (Safari on Mac, iPhone, iPad). On iPhone this
+   * is the only full screen there is, since an element cannot go full screen
+   * there, and also the only way an iPhone starts Picture in Picture by itself
+   * when the viewer goes home. Subtitles follow through the presentation
+   * track, which shows whenever the system holds the element.
+   */
+  const handleEnterNativeFullscreen = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
 
     try {
-      video?.webkitEnterFullscreen?.();
+      enterNativeFullscreen(video);
     } catch (fullscreenError) {
-      // Throws before the element has metadata; the button simply waits.
+      // Throws before the element has metadata; the button is not shown then.
       console.warn(
         "[Seyirlik Playback] Could not enter native full screen",
         fullscreenError,
       );
     }
   }, [videoRef]);
+
+  const [canCustomFullscreen, setCanCustomFullscreen] = useState(false);
+  const [isCustomFullscreen, setIsCustomFullscreen] = useState(false);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return undefined;
+
+    const sync = () => {
+      setCanCustomFullscreen(supportsElementFullscreen(container));
+      setIsCustomFullscreen(document.fullscreenElement === container);
+    };
+
+    sync();
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  }, []);
 
   const handleSeekBy = useCallback(
     (seconds: number) => {
@@ -1710,7 +1845,11 @@ export function CustomVideoPlayer({
 
   useMediaSessionControls({
     enabled: !partyWatch.isActive,
-    title,
+    // An episode by its name in the site's language, as the player shows it.
+    name:
+      (item.Type === "Episode"
+        ? getEpisodeDisplayMetadata(item, language).title
+        : itemMetadata.title) ?? item.Name,
     item,
     isPlaying: progress.isPlaying,
     currentTime: progress.currentTime,
@@ -1726,6 +1865,7 @@ export function CustomVideoPlayer({
 
   const [canPictureInPicture, setCanPictureInPicture] = useState(false);
   const [isPictureInPicture, setIsPictureInPicture] = useState(false);
+  const [canNativeFullscreen, setCanNativeFullscreen] = useState(false);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -1734,6 +1874,7 @@ export function CustomVideoPlayer({
     const sync = () => {
       setCanPictureInPicture(supportsPictureInPicture(video));
       setIsPictureInPicture(isInPictureInPicture(video));
+      setCanNativeFullscreen(supportsNativeFullscreen(video));
     };
 
     sync();
@@ -1769,7 +1910,11 @@ export function CustomVideoPlayer({
     onTogglePlay: partyWatch.togglePlay,
     onSeekBy: handleSeekBy,
     onToggleMute: progress.toggleMute,
-    onToggleFullscreen: toggleFullscreen,
+    // F is the page's full screen; where there is none (iPhone with a
+    // keyboard), it opens the only full screen there is.
+    onToggleFullscreen: canCustomFullscreen
+      ? toggleFullscreen
+      : handleEnterNativeFullscreen,
   });
 
   useDismissOnOutsidePointer(isSettingsOpen, SETTINGS_ROOTS, () =>
@@ -2504,9 +2649,14 @@ export function CustomVideoPlayer({
     (
       mode: Exclude<QualityPreferenceMode, "advanced"> | "advanced",
       qualityId?: string,
-      options: { persist?: boolean } = {},
+      options: {
+        persist?: boolean;
+        /** The viewer chose this in the menu: show it as soon as possible. */
+        immediate?: boolean;
+      } = {},
     ) => {
       if (!adaptiveQualityManifest) return false;
+      const selection = { immediate: options.immediate === true };
       // Safari's native HLS engine keeps seamless ABR but exposes no JavaScript
       // API for exact or capped level selection. The choice is honoured by
       // re-planning against a manifest that advertises only the chosen rung,
@@ -2551,14 +2701,20 @@ export function CustomVideoPlayer({
        * rather than about the mode being applied. Deriving it from the rung on
        * screen made each bias move its own target.
        */
+      /*
+       * Where the engine has a policy, it answers directly: the rung on screen
+       * can be a one-fragment rescue or a seek's first fetch (144p on a fast
+       * link, measured on production), and a mode picked then was capped by it.
+       */
       const anchorHeight =
-        fileQualityMode === "auto"
+        controller?.getAutoTargetHeight?.() ??
+        (fileQualityMode === "auto"
           ? (findEffectiveAdaptiveRung(
               ordered,
               activeAdaptiveWidth ?? decodedFrameWidth,
               activeAdaptiveHeight,
             )?.height ?? autoAnchorHeight)
-          : autoAnchorHeight;
+          : autoAnchorHeight);
       const {
         anchor,
         lowData: lowest,
@@ -2568,7 +2724,12 @@ export function CustomVideoPlayer({
         : selectModeRungs(ordered, modeSelectionContext(controller));
 
       if (mode === "advanced" && preferred) {
-        controller?.setQualityHeight(preferred.height, preferred.height);
+        controller?.setQualityHeight(
+          preferred.height,
+          preferred.height,
+          "auto",
+          selection,
+        );
         if (requiresNativeReplan) {
           applyNativeAdaptiveQualityRequest(
             adaptiveQualityRequestForMode("advanced", preferred.height),
@@ -2602,6 +2763,7 @@ export function CustomVideoPlayer({
           null,
           ceiling,
           mode === "advanced" ? "auto" : mode,
+          selection,
         );
         if (requiresNativeReplan) {
           applyNativeAdaptiveQualityRequest(
@@ -2633,6 +2795,12 @@ export function CustomVideoPlayer({
       persistQualityPreference,
     ],
   );
+
+  useEffect(() => {
+    const next =
+      activeAttachmentRef.current?.adaptiveController?.getAutoTargetHeight?.();
+    setPolicyAnchorHeight((current) => (current === next ? current : next));
+  }, [activeAdaptiveHeight, adaptiveQualityManifest, isSettingsOpen]);
 
   /*
    * Learned only under Auto. While a bias is applied the decoded rung is the
@@ -2736,7 +2904,9 @@ export function CustomVideoPlayer({
   const handleSelectQualityMode = useCallback(
     (mode: Exclude<QualityPreferenceMode, "advanced">) => {
       if (hasAdaptiveQualities) {
-        if (!applyAdaptiveQualityPreference(mode)) {
+        if (
+          !applyAdaptiveQualityPreference(mode, undefined, { immediate: true })
+        ) {
           setQualitySelectionNotice(t("player.qualityManualUnavailable"));
           return;
         }
@@ -2794,7 +2964,11 @@ export function CustomVideoPlayer({
           );
           return;
         }
-        if (!applyAdaptiveQualityPreference("advanced", qualityId)) {
+        if (
+          !applyAdaptiveQualityPreference("advanced", qualityId, {
+            immediate: true,
+          })
+        ) {
           setQualitySelectionNotice(t("player.qualityManualUnavailable"));
         }
         if (!isAdaptiveRenditionPlayback) {
@@ -3143,9 +3317,10 @@ export function CustomVideoPlayer({
        * to use another.
        */
       const labelAnchorHeight =
-        fileQualityMode === "auto"
+        policyAnchorHeight ??
+        (fileQualityMode === "auto"
           ? (effective?.height ?? autoAnchorHeight)
-          : autoAnchorHeight;
+          : autoAnchorHeight);
       const displayedModeRungs =
         labelAnchorHeight !== undefined
           ? selectModeRungsFromAutoHeight(ordered, labelAnchorHeight)
@@ -3243,6 +3418,7 @@ export function CustomVideoPlayer({
     activeAdaptiveHeight,
     activeAdaptiveWidth,
     autoAnchorHeight,
+    policyAnchorHeight,
     decodedFrameWidth,
     measuredContainerHeight,
     adaptiveLockedQualityId,
@@ -5030,6 +5206,25 @@ export function CustomVideoPlayer({
         return;
       }
 
+      if (isSahne) {
+        // The press closed a panel; that was the whole step.
+        if (sahnePanelAtPressRef.current) return;
+        if (target?.closest("[data-sahne-lobby-content]")) return;
+        if (
+          event.pointerType !== "touch" &&
+          target?.closest("[data-sahne-picture]")
+        ) {
+          partyWatch.togglePlay();
+          return;
+        }
+        if (shouldShowPlayerChrome || isSahneLobbyOpen) {
+          sahneStepBack();
+        } else {
+          revealPlayerChrome();
+        }
+        return;
+      }
+
       if (shouldShowPlayerChrome) {
         setIsSettingsOpen(false);
         setIsQueueOpen(false);
@@ -5047,9 +5242,12 @@ export function CustomVideoPlayer({
       isDraggingSubtitle,
       isResizingSubtitle,
       isViewModeEnabled,
+      isSahne,
+      isSahneLobbyOpen,
       partyWatch,
       releaseControlsHover,
       revealPlayerChrome,
+      sahneStepBack,
       shouldShowPlayerChrome,
     ],
   );
@@ -5086,22 +5284,27 @@ export function CustomVideoPlayer({
     [releaseControlsHover],
   );
 
-  const subtitle = getItemSubtitle(item, mediaFormatLabels);
   const isEpisodeItem = item.Type === "Episode";
+  // In a half-hour that holds several stories, the one being watched.
+  const playingPart =
+    activeFilePart && activeFilePart.Id !== item.Id ? activeFilePart : null;
   const playerHeaderTitle = isEpisodeItem
     ? item.SeriesName?.trim() || title
     : title;
+  const episodeSeasonNumberSource =
+    playingPart?.ParentIndexNumber ?? item.ParentIndexNumber;
+  const episodeNumberSource = playingPart?.IndexNumber ?? item.IndexNumber;
   const episodeSeasonNumber =
     isEpisodeItem &&
-    typeof item.ParentIndexNumber === "number" &&
-    Number.isFinite(item.ParentIndexNumber)
-      ? item.ParentIndexNumber
+    typeof episodeSeasonNumberSource === "number" &&
+    Number.isFinite(episodeSeasonNumberSource)
+      ? episodeSeasonNumberSource
       : null;
   const episodeNumber =
     isEpisodeItem &&
-    typeof item.IndexNumber === "number" &&
-    Number.isFinite(item.IndexNumber)
-      ? item.IndexNumber
+    typeof episodeNumberSource === "number" &&
+    Number.isFinite(episodeNumberSource)
+      ? episodeNumberSource
       : null;
   const playerEpisodeLabel =
     episodeSeasonNumber !== null && episodeNumber !== null
@@ -5113,8 +5316,16 @@ export function CustomVideoPlayer({
   const episodeMetadata = isEpisodeItem
     ? getEpisodeDisplayMetadata(item, language)
     : null;
+  const subtitle = getItemSubtitle(
+    item,
+    mediaFormatLabels,
+    episodeMetadata?.title,
+  );
   const playerEpisodeName = isEpisodeItem
-    ? episodeMetadata?.title?.trim() || item.Name.trim() || null
+    ? playingPart?.Name.trim() ||
+      episodeMetadata?.title?.trim() ||
+      item.Name.trim() ||
+      null
     : null;
   const playerSeriesLogoItemId = isEpisodeItem
     ? (item.ParentLogoItemId ?? item.SeriesId ?? null)
@@ -5218,16 +5429,324 @@ export function CustomVideoPlayer({
       )
     : "";
 
+  /*
+   * Sahne: the room around the picture. The picture's own layer (both decks,
+   * the held frame, the seek preview and the subtitles) is moved and clipped
+   * as one; the furniture is SahneChrome.
+   */
+  const sahneAspect =
+    videoFit === "fill"
+      ? viewport.width / Math.max(viewport.height, 1)
+      : (previewAspectRatio ?? 16 / 9);
+  const sahneGeometry = useMemo(
+    () => sahneLayout(viewport.width, viewport.height, sahneAspect),
+    [sahneAspect, viewport.height, viewport.width],
+  );
+  const sahneMode: SahneMode =
+    !isSahne || isViewModeEnabled || isSubtitleEditMode || error
+      ? "full"
+      : isSahneLobbyOpen
+        ? "lobby"
+        : shouldRenderPlayerChrome
+          ? "controls"
+          : "full";
+  const sahneStage = stageTransform(
+    sahneGeometry.full,
+    rectFor(sahneGeometry, sahneMode),
+  );
+  /*
+   * Only a transform: the video is never clipped or masked, which would take
+   * an HDR picture off its direct path to the display. The picture box is
+   * sized to the picture itself, so there is no letterbox to cut away, and the
+   * corners are rounded by covers in the room's colour.
+   */
+  const sahneStageStyle = isSahne
+    ? {
+        transformOrigin: "0 0",
+        transform: `translate(${sahneStage.x}px, ${sahneStage.y}px) scale(${sahneStage.scale})`,
+        transition: shouldReduceMotion
+          ? undefined
+          : "transform 0.72s cubic-bezier(0.16, 1, 0.3, 1)",
+      }
+    : undefined;
+  const sahnePictureStyle = isSahne
+    ? {
+        left: `${sahneGeometry.full.x}px`,
+        top: `${sahneGeometry.full.y}px`,
+        width: `${sahneGeometry.full.w}px`,
+        height: `${sahneGeometry.full.h}px`,
+      }
+    : undefined;
+  const stagePictureClass = isSahne ? "absolute" : pictureBoxClass;
+
+  // Left paused and alone for a while, the film opens its lobby.
+  const isSahneLobbyArmed =
+    isSahne &&
+    !progress.isPlaying &&
+    shouldRenderPlayerChrome &&
+    !isSahneLobbyOpen &&
+    !isSettingsOpen &&
+    !isQueueOpen &&
+    !isPartyWatchOpen &&
+    !isPlaybackInfoOpen &&
+    !error &&
+    !isTimelinePreparing;
+  useEffect(() => {
+    if (!isSahneLobbyArmed) return undefined;
+    const open = () => setSahneLobby(true, true);
+    let timer = window.setTimeout(open, SAHNE_LOBBY_IDLE_MS);
+    const restart = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(open, SAHNE_LOBBY_IDLE_MS);
+    };
+    const events = ["pointermove", "pointerdown", "keydown", "wheel"] as const;
+    events.forEach((name) =>
+      window.addEventListener(name, restart, { passive: true }),
+    );
+    return () => {
+      window.clearTimeout(timer);
+      events.forEach((name) => window.removeEventListener(name, restart));
+    };
+  }, [isSahneLobbyArmed, setSahneLobby]);
+
+  // Escape steps back a level; L opens and closes the lobby.
+  useEffect(() => {
+    if (!isSahne) return undefined;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        isTypingTarget(event.target) ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        isViewModeEnabled ||
+        isSubtitleEditMode
+      ) {
+        return;
+      }
+      if (event.key === "Escape") {
+        if (
+          isSettingsOpen ||
+          isQueueOpen ||
+          isPartyWatchOpen ||
+          isPlaybackInfoOpen
+        ) {
+          setIsSettingsOpen(false);
+          setIsQueueOpen(false);
+          setIsPartyWatchOpen(false);
+          setIsPlaybackInfoOpen(false);
+          return;
+        }
+        if (shouldShowPlayerChrome || isSahneLobbyOpen) sahneStepBack();
+      } else if (event.key.toLowerCase() === "l") {
+        event.preventDefault();
+        setSahneLobby(!isSahneLobbyOpen);
+        if (!isSahneLobbyOpen) revealPlayerChrome();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    isPartyWatchOpen,
+    isPlaybackInfoOpen,
+    isQueueOpen,
+    isSahne,
+    isSahneLobbyOpen,
+    isSettingsOpen,
+    isSubtitleEditMode,
+    isViewModeEnabled,
+    revealPlayerChrome,
+    sahneStepBack,
+    setSahneLobby,
+    shouldShowPlayerChrome,
+  ]);
+
+  const sahneParty = useSahneParty(
+    party?.state ?? null,
+    getCachedSession()?.displayName?.trim() || t("party.you"),
+    language,
+  );
+  /*
+   * Sahne shows one thing in the middle of the picture: the loading mark,
+   * whatever is loading — the stream, a jump, or the party holding for
+   * someone or starting together. It never shows play or pause there.
+   */
+  // `isStartPending` is the party's own "about to play" (holding for someone,
+  // syncing, catching up), and only ever true inside a party. Its raw local
+  // state rests at "syncing" outside one, which once kept this mark turning.
+  const isSahneLoading = isCenterPlayPauseLoading || partyWatch.isStartPending;
+
+  const playbackQueueLabel = playbackQueue
+    ? playbackQueue.kind === "series"
+      ? t("player.queueEpisodes")
+      : t("player.queueCollection")
+    : t("player.playbackQueue");
+  const sahneFacts = [
+    typeof item.ProductionYear === "number" ? String(item.ProductionYear) : null,
+    formatRuntime(item.RunTimeTicks, mediaFormatLabels),
+    item.OfficialRating?.replace(/^[A-Z]{2}-/, "") ?? null,
+    ...(item.Genres ?? []).slice(0, 2),
+  ].filter((fact): fact is string => Boolean(fact));
+  const sahneOverview = isEpisodeItem
+    ? (episodeMetadata?.overview ?? itemMetadata.overview ?? null)
+    : (itemMetadata.overview ?? null);
+
+  const topActions = (
+    <div
+      className="seyirlik-player-top-actions relative flex flex-col items-end gap-3"
+      data-party-watch-root
+    >
+      <div className="seyirlik-player-top-actions-row flex items-center gap-2">
+        {showPlaybackDetails ? (
+          <PlaybackInfoButton
+            source={sourceWithLiveTranscodingReasons}
+            onClick={() => {
+              setIsPlaybackInfoOpen(true);
+              setIsQueueOpen(false);
+            }}
+          />
+        ) : null}
+
+        <Tooltip
+          content={t("player.enterViewMode")}
+          group="top-right"
+        >
+          <button
+            type="button"
+            onClick={enterViewMode}
+            className="relative flex h-11 w-11 items-center justify-center rounded-full text-white/85 transition-[backdrop-filter] hover:bg-white/[0.12] hover:backdrop-blur-lg hover:duration-1000 duration-[500ms] hover:text-white focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+            aria-label={t("player.enterViewMode")}
+          >
+            <EyeOff size={18} />
+          </button>
+        </Tooltip>
+
+        {/* Watching together and saving a frame both need the
+            server, which a stored copy plays without. */}
+        {isOfflineSource ? null : (
+          <Tooltip content={t("party.title")} group="top-right">
+            <button
+              type="button"
+              onClick={() => {
+                setIsPartyWatchOpen((current) => !current);
+                setIsSettingsOpen(false);
+                setIsQueueOpen(false);
+                revealPlayerChrome();
+              }}
+              className="relative flex h-11 w-11 items-center justify-center rounded-full text-white/85 transition-[backdrop-filter] hover:bg-white/[0.12] hover:backdrop-blur-lg hover:duration-1000 duration-[500ms] hover:text-white focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+              aria-label={t("party.title")}
+              data-party-button
+            >
+              <Users size={18} fill={isInParty ? "#fff" : "none"} />
+
+              {/* Sahne shows the people as a stack beside the button instead. */}
+              <span
+                className="pointer-events-none absolute inset-0"
+                aria-hidden="true"
+                hidden={isSahne}
+              >
+                {isInParty ? (
+                  Array.from({
+                    length: visiblePartyWatchDotCount,
+                  }).map((_, index) => {
+                    const dotPosition =
+                      PARTY_WATCH_DOT_POSITIONS[index] ??
+                      PARTY_WATCH_DOT_POSITIONS[0];
+
+                    return (
+                      <span
+                        key={`${dotPosition}-${index}`}
+                        className={`absolute ${dotPosition} h-1.5 w-1.5 rounded-full border border-white/85 bg-white/85 shadow-accent-dot`}
+                      />
+                    );
+                  })
+                ) : (
+                  <span className="absolute right-[0.35rem] top-[0.50rem] h-1.5 w-1.5 rounded-full border border-white/85 bg-transparent" />
+                )}
+              </span>
+            </button>
+          </Tooltip>
+        )}
+
+        <Tooltip content={checkpointButtonLabel} group="top-right">
+          <button
+            type="button"
+            onClick={toggleCheckpointMode}
+            className={`relative flex h-11 w-11 items-center justify-center rounded-full transition-[backdrop-filter] hover:backdrop-blur-lg hover:duration-1000 duration-[500ms] ease focus:outline-none focus:ring-2 focus:ring-[var(--accent)] ${
+              checkpointSeconds !== null
+                ? " text-[var(--accent)] ring-0 ring-[var(--accent)]/45 hover:bg-white/[0.12]"
+                : "text-white/85 hover:bg-white/[0.12] hover:text-white"
+            }`}
+            aria-label={checkpointButtonLabel}
+            aria-pressed={checkpointSeconds !== null}
+          >
+            <Bookmark
+              size={18}
+              fill={
+                checkpointSeconds !== null ? "currentColor" : "none"
+              }
+            />
+          </button>
+        </Tooltip>
+
+        {isOfflineSource ? null : (
+          <Tooltip content={t("player.saveFrame")} group="top-right">
+            <button
+              type="button"
+              onClick={() => {
+                void handleSaveFrame();
+              }}
+              className="relative flex h-11 w-11 items-center justify-center rounded-full text-white/85 transition-[backdrop-filter] hover:bg-white/[0.12] hover:backdrop-blur-lg hover:duration-1000 duration-[500ms] hover:text-white focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
+              aria-label={t("player.saveFrame")}
+              aria-busy={isSavingFrame}
+            >
+              <Camera
+                size={18}
+                className={
+                  isSavingFrame ? "animate-pulse" : undefined
+                }
+              />
+            </button>
+          </Tooltip>
+        )}
+      </div>
+
+      {isPartyWatchOpen ? (
+        <div
+          className="seyirlik-party-panel-anchor absolute right-0 top-full mt-3"
+          data-party-watch-root
+        >
+          {party ? (
+            <PartyWatchPanel
+              party={party}
+              currentPlayback={currentPartyPlayback}
+            />
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+
   return (
     <div
       ref={containerRef}
       className={`seyirlik-player-shell fixed inset-0 select-none ${
         // eslint-disable-next-line no-constant-condition -- deliberately off
         isCompactPhonePlayer && false ? "seyirlik-player-shell--phone" : "" //TODO - false for now
-      } z-50 min-h-0 overflow-hidden bg-black text-white ${
-        shouldShowPlayerCursor ? "cursor-default" : "cursor-none"
+      } z-50 min-h-0 overflow-hidden ${isSahne ? "bg-[#050607]" : "bg-black"} text-white ${
+        shouldShowPlayerCursor
+          ? isSahne && sahneMode !== "full"
+            ? "cursor-pointer"
+            : "cursor-default"
+          : "cursor-none"
       }`}
       onMouseMove={handlePlayerMouseMove}
+      onPointerDownCapture={() => {
+        sahnePanelAtPressRef.current =
+          isSettingsOpen ||
+          isQueueOpen ||
+          isPartyWatchOpen ||
+          isPlaybackInfoOpen;
+      }}
       onPointerUpCapture={releaseTouchFocusAndControlsHover}
       onPointerCancelCapture={releaseTouchFocusAndControlsHover}
       onPointerUp={(event) => {
@@ -5253,7 +5772,32 @@ export function CustomVideoPlayer({
         dissolve, and because both layers hold a real picture it never fades
         through the black background behind them.
       */}
-      <div ref={pictureBoxRef} className={pictureBoxClass}>
+      {/*
+        Sahne's stage. In the classic player this box has no style and
+        changes nothing; in Sahne it moves and clips everything that is the
+        picture as one, so the room can stand around it.
+      */}
+      {isSahne ? (
+        <SahneGlow
+          imageUrl={preparingBackdropUrl}
+          target={rectFor(sahneGeometry, sahneMode)}
+          mode={sahneMode}
+        />
+      ) : null}
+      <div
+        className={
+          isSahne ? "pointer-events-none absolute inset-0 z-[2]" : "absolute inset-0"
+        }
+        style={sahneStageStyle}
+      >
+      <div
+        ref={pictureBoxRef}
+        className={
+          isSahne ? `${stagePictureClass} pointer-events-auto` : pictureBoxClass
+        }
+        style={sahnePictureStyle}
+        data-sahne-picture={isSahne ? "" : undefined}
+      >
         {(["a", "b"] as const).map((deckId) => {
           const isActiveDeck = deckId === deck.activeDeckId;
 
@@ -5329,7 +5873,10 @@ export function CustomVideoPlayer({
         changes that still have to replace the source in place — an audio track
         needing a different encode, an HLS session, a title change.
       */}
-      <div className={`pointer-events-none ${pictureBoxClass}`}>
+      <div
+        className={`pointer-events-none ${stagePictureClass}`}
+        style={sahnePictureStyle}
+      >
         <canvas
           ref={frameHoldCanvasRef}
           aria-hidden="true"
@@ -5412,7 +5959,7 @@ export function CustomVideoPlayer({
         ) : null}
       </AnimatePresence>
 
-      {!isViewModeEnabled ? (
+      {!isViewModeEnabled && !isSahne ? (
         <>
           <div
             aria-hidden="true"
@@ -5437,8 +5984,35 @@ export function CustomVideoPlayer({
         tile={fullscreenSeekPreview}
         shown={seekPreview?.shown === true}
         rect={fullscreenSeekPreviewRect}
-        className={pictureBoxClass}
+        className={stagePictureClass}
+        style={sahnePictureStyle}
       />
+
+      {isSahne ? (
+        <div
+          aria-hidden="true"
+          className="sahne-corners"
+          data-shown={sahneMode !== "full" ? "" : undefined}
+          style={{
+            ...sahnePictureStyle,
+            ["--sahne-r" as string]: `${
+              SAHNE_RADIUS /
+              Math.max(
+                stageTransform(
+                  sahneGeometry.full,
+                  rectFor(sahneGeometry, sahneMode === "full" ? "controls" : sahneMode),
+                ).scale,
+                0.1,
+              )
+            }px`,
+          }}
+        >
+          <i />
+          <i />
+          <i />
+          <i />
+        </div>
+      ) : null}
 
       <AnimatePresence>
         {videoFitNotice ? (
@@ -5467,6 +6041,8 @@ export function CustomVideoPlayer({
           ref={subtitleOverlayRef}
           data-subtitle-editor-root
           className={`seyirlik-subtitle-overlay absolute z-[24] ${
+            isSahne ? (isSubtitleEditMode ? "pointer-events-auto" : "pointer-events-none") : ""
+          } ${
             subtitlePosition
               ? ""
               : "seyirlik-subtitle-overlay--default bottom-[12%] left-1/2"
@@ -5548,6 +6124,8 @@ export function CustomVideoPlayer({
         </div>
       ) : null}
 
+      </div>
+
       {isSubtitleEditMode ? (
         <button
           type="button"
@@ -5570,145 +6148,19 @@ export function CustomVideoPlayer({
             backTo={backTo ?? getMediaOwnerRouteForItem(item)}
             visible={shouldRenderPlayerChrome || isTimelinePreparing}
             isPlaying={progress.isPlaying}
-            isPlayPausePending={partyWatch.isStartPending}
-            isPlayPauseLoading={isCenterPlayPauseLoading}
+            isPlayPausePending={isSahne ? false : partyWatch.isStartPending}
+            isPlayPauseLoading={
+              isSahne ? isSahneLoading : isCenterPlayPauseLoading
+            }
             notice={notice}
             onTogglePlay={partyWatch.togglePlay}
             onControlsHoverStart={keepControlsVisible}
             onControlsHoverEnd={releaseControlsHover}
             seekFeedback={seekFeedback}
-            topRightControls={
-              <div
-                className="seyirlik-player-top-actions relative flex flex-col items-end gap-3"
-                data-party-watch-root
-              >
-                <div className="seyirlik-player-top-actions-row flex items-center gap-2">
-                  {showPlaybackDetails ? (
-                    <PlaybackInfoButton
-                      source={sourceWithLiveTranscodingReasons}
-                      onClick={() => {
-                        setIsPlaybackInfoOpen(true);
-                        setIsQueueOpen(false);
-                      }}
-                    />
-                  ) : null}
-
-                  <Tooltip
-                    content={t("player.enterViewMode")}
-                    group="top-right"
-                  >
-                    <button
-                      type="button"
-                      onClick={enterViewMode}
-                      className="relative flex h-11 w-11 items-center justify-center rounded-full text-white/85 transition-[backdrop-filter] hover:bg-white/[0.12] hover:backdrop-blur-lg hover:duration-1000 duration-[500ms] hover:text-white focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
-                      aria-label={t("player.enterViewMode")}
-                    >
-                      <EyeOff size={18} />
-                    </button>
-                  </Tooltip>
-
-                  {/* Watching together and saving a frame both need the
-                      server, which a stored copy plays without. */}
-                  {isOfflineSource ? null : (
-                    <Tooltip content={t("party.title")} group="top-right">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsPartyWatchOpen((current) => !current);
-                          setIsSettingsOpen(false);
-                          setIsQueueOpen(false);
-                          revealPlayerChrome();
-                        }}
-                        className="relative flex h-11 w-11 items-center justify-center rounded-full text-white/85 transition-[backdrop-filter] hover:bg-white/[0.12] hover:backdrop-blur-lg hover:duration-1000 duration-[500ms] hover:text-white focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
-                        aria-label={t("party.title")}
-                      >
-                        <Users size={18} fill={isInParty ? "#fff" : "none"} />
-
-                        <span
-                          className="pointer-events-none absolute inset-0"
-                          aria-hidden="true"
-                        >
-                          {isInParty ? (
-                            Array.from({
-                              length: visiblePartyWatchDotCount,
-                            }).map((_, index) => {
-                              const dotPosition =
-                                PARTY_WATCH_DOT_POSITIONS[index] ??
-                                PARTY_WATCH_DOT_POSITIONS[0];
-
-                              return (
-                                <span
-                                  key={`${dotPosition}-${index}`}
-                                  className={`absolute ${dotPosition} h-1.5 w-1.5 rounded-full border border-white/85 bg-white/85 shadow-accent-dot`}
-                                />
-                              );
-                            })
-                          ) : (
-                            <span className="absolute right-[0.35rem] top-[0.50rem] h-1.5 w-1.5 rounded-full border border-white/85 bg-transparent" />
-                          )}
-                        </span>
-                      </button>
-                    </Tooltip>
-                  )}
-
-                  <Tooltip content={checkpointButtonLabel} group="top-right">
-                    <button
-                      type="button"
-                      onClick={toggleCheckpointMode}
-                      className={`relative flex h-11 w-11 items-center justify-center rounded-full transition-[backdrop-filter] hover:backdrop-blur-lg hover:duration-1000 duration-[500ms] ease focus:outline-none focus:ring-2 focus:ring-[var(--accent)] ${
-                        checkpointSeconds !== null
-                          ? " text-[var(--accent)] ring-0 ring-[var(--accent)]/45 hover:bg-white/[0.12]"
-                          : "text-white/85 hover:bg-white/[0.12] hover:text-white"
-                      }`}
-                      aria-label={checkpointButtonLabel}
-                      aria-pressed={checkpointSeconds !== null}
-                    >
-                      <Bookmark
-                        size={18}
-                        fill={
-                          checkpointSeconds !== null ? "currentColor" : "none"
-                        }
-                      />
-                    </button>
-                  </Tooltip>
-
-                  {isOfflineSource ? null : (
-                    <Tooltip content={t("player.saveFrame")} group="top-right">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void handleSaveFrame();
-                        }}
-                        className="relative flex h-11 w-11 items-center justify-center rounded-full text-white/85 transition-[backdrop-filter] hover:bg-white/[0.12] hover:backdrop-blur-lg hover:duration-1000 duration-[500ms] hover:text-white focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
-                        aria-label={t("player.saveFrame")}
-                        aria-busy={isSavingFrame}
-                      >
-                        <Camera
-                          size={18}
-                          className={
-                            isSavingFrame ? "animate-pulse" : undefined
-                          }
-                        />
-                      </button>
-                    </Tooltip>
-                  )}
-                </div>
-
-                {isPartyWatchOpen ? (
-                  <div
-                    className="seyirlik-party-panel-anchor absolute right-0 top-full mt-3"
-                    data-party-watch-root
-                  >
-                    {party ? (
-                      <PartyWatchPanel
-                        party={party}
-                        currentPlayback={currentPartyPlayback}
-                      />
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-            }
+            // Sahne draws the same actions in its own bar; mounting them here too
+            // put a second party button and panel in the page.
+            topRightControls={isSahne ? undefined : topActions}
+            chrome={isSahne ? "sahne" : "classic"}
           />
 
           <SkipSegmentButton
@@ -5737,10 +6189,120 @@ export function CustomVideoPlayer({
             ) : null}
           </AnimatePresence>
 
-          {party ? (
+          {party && !isSahne ? (
             <PartyWatchStatus party={party} playback={partyWatch} />
           ) : null}
 
+          {isSahne ? (
+            <SahneChrome
+              mode={sahneMode}
+              layout={sahneGeometry}
+              lobbyOpen={isSahneLobbyOpen}
+              onToggleLobby={() => {
+                setSahneLobby(!isSahneLobbyOpen);
+                revealPlayerChrome();
+              }}
+              backTo={backTo ?? getMediaOwnerRouteForItem(item)}
+              title={playerHeaderTitle}
+              titleLogoUrl={titleLogoUrl}
+              episodeLabel={playerEpisodeLabel}
+              episodeName={playerEpisodeName}
+              topActions={topActions}
+              isPlaying={progress.isPlaying}
+              playWaiting={partyWatch.isStartPending}
+              currentTime={progress.currentTime}
+              duration={progress.duration}
+              bufferedEnd={progress.bufferedEnd}
+              volume={progress.volume}
+              muted={progress.muted}
+              itemId={item.Id}
+              mediaSourceId={activeSource.mediaSourceId}
+              checkpointSeconds={checkpointSeconds}
+              previewAspectRatio={previewAspectRatio}
+              seekPreviewLoading={isSeekLoadingShown}
+              onTogglePlay={partyWatch.togglePlay}
+              onSeek={handleSeekCommit}
+              onSeekPreview={handleSeekPreview}
+              onSeekPreviewCancel={cancelSeekPreview}
+              onSeekBy={handleSeekBy}
+              onToggleMute={progress.toggleMute}
+              onVolumeChange={progress.setVolume}
+              canFullscreen={canCustomFullscreen}
+              isFullscreen={isCustomFullscreen}
+              onToggleFullscreen={toggleFullscreen}
+              canNativeFullscreen={canNativeFullscreen}
+              onEnterNativeFullscreen={handleEnterNativeFullscreen}
+              canPictureInPicture={canPictureInPicture}
+              isPictureInPicture={isPictureInPicture}
+              onTogglePictureInPicture={handleTogglePictureInPicture}
+              queueLabel={playbackQueueLabel}
+              playbackQueue={playbackQueue}
+              queueOpen={isQueueOpen}
+              onOpenQueue={() => {
+                setIsQueueOpen((current) => !current);
+                setIsSettingsOpen(false);
+                setIsPartyWatchOpen(false);
+                revealPlayerChrome();
+              }}
+              queuePanel={
+                playbackQueue ? (
+                  <PlayerQueuePanel
+                    queue={playbackQueue}
+                    onPlayItem={(queueItem) =>
+                      onPlayQueueItem ? handlePlayQueueItem(queueItem.Id) : undefined
+                    }
+                  />
+                ) : null
+              }
+              settingsOpen={isSettingsOpen}
+              onOpenSettings={() => {
+                setIsSettingsOpen((current) => !current);
+                setIsQueueOpen(false);
+                setIsPartyWatchOpen(false);
+                revealPlayerChrome();
+              }}
+              settingsPanel={
+                <PlayerSettingsPanel
+                  source={sourceWithLiveTranscodingReasons}
+                  qualityOptions={qualityOptions}
+                  selectedQualityId={selectedQualityId}
+                  selectedAudioStreamIndex={activeAudioStreamIndex}
+                  selectedSubtitleStreamIndex={selectedSubtitleStreamIndex}
+                  subtitleDelaySeconds={subtitleDelaySeconds}
+                  canSwitchAudio={canSwitchAudio}
+                  {...(settingsNoticeText
+                    ? { audioNoticeText: settingsNoticeText }
+                    : {})}
+                  canSwitchSubtitles={canSwitchSubtitles}
+                  completeFileQuality={completeFileQualityControls}
+                  onSelectAutoQuality={handleSelectAutoQuality}
+                  onSelectQuality={handleSelectQuality}
+                  onSelectAudioStream={handleSelectAudioStream}
+                  onSelectSubtitleStream={handleSelectSubtitleStream}
+                  onSubtitleDelayChange={setSubtitleDelaySeconds}
+                  onStartSubtitleEdit={startSubtitleEditMode}
+                />
+              }
+              onControlsHoverStart={keepControlsVisible}
+              onControlsHoverEnd={releaseControlsHover}
+              facts={sahneFacts}
+              overview={sahneOverview}
+              onPlayQueueItem={
+                onPlayQueueItem
+                  ? (nextItemId: string) => {
+                      // Chosen from the lobby: the next episode opens in its lobby too.
+                      sahneLobbyAutoRef.current = false;
+                      carrySahneLobby(nextItemId, sahneAspect);
+                      handlePlayQueueItem(nextItemId);
+                    }
+                  : undefined
+              }
+              party={sahneParty}
+              partyLocalState={isInParty ? partyWatch.localState : null}
+              onPartyRejoin={partyWatch.resumeWithParty}
+              onShowControls={revealPlayerChrome}
+            />
+          ) : (
           <PlayerControls
             visible={shouldRenderPlayerChrome}
             isPlaying={progress.isPlaying}
@@ -5768,6 +6330,10 @@ export function CustomVideoPlayer({
             onToggleMute={progress.toggleMute}
             onVolumeChange={progress.setVolume}
             onToggleFullscreen={toggleFullscreen}
+            canFullscreen={canCustomFullscreen}
+            isFullscreen={isCustomFullscreen}
+            canNativeFullscreen={canNativeFullscreen}
+            onEnterNativeFullscreen={handleEnterNativeFullscreen}
             canPictureInPicture={canPictureInPicture}
             isPictureInPicture={isPictureInPicture}
             onTogglePictureInPicture={handleTogglePictureInPicture}
@@ -5807,6 +6373,7 @@ export function CustomVideoPlayer({
             onSubtitleDelayChange={setSubtitleDelaySeconds}
             onStartSubtitleEdit={startSubtitleEditMode}
           />
+          )}
         </>
       ) : null}
 
@@ -5838,7 +6405,7 @@ export function CustomVideoPlayer({
         </div>
       ) : null}
 
-      {!isViewModeEnabled && displayedPartyEventMessage ? (
+      {!isViewModeEnabled && !isSahne && displayedPartyEventMessage ? (
         <div className="pointer-events-none absolute bottom-[calc(max(1rem,env(safe-area-inset-bottom))+5.8rem)] left-[max(1rem,env(safe-area-inset-left))] z-40">
           <div
             className={`rounded-full border-[var(--accent)]/35 bg-black/72 px-3 py-1.5 text-xs font-bold text-white/[0.88] shadow-player-controls backdrop-blur-xl will-change-transform ${

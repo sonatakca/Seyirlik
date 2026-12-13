@@ -113,3 +113,64 @@ export function isTypingTarget(target: EventTarget | null): boolean {
     Boolean(target.isContentEditable)
   );
 }
+
+/**
+ * Folds text for matching: lowercase, accents dropped, Turkish's dotless ı read
+ * as i, and punctuation read as a space, so "avcisi" typed on any keyboard
+ * finds "Avcısı" and "spider man" finds "Spider-Man". The same folding the
+ * server's search applies (`normalizeSearchText`), except that letters outside
+ * the Latin alphabet are kept rather than dropped.
+ */
+export function foldTitleText(value: string): string {
+  return value
+    .toLocaleLowerCase("tr")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/ı/g, "i")
+    .replace(/ø/g, "o")
+    .replace(/æ/g, "ae")
+    .replace(/ß/g, "ss")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+/**
+ * The one rule every search box on the site matches by: each typed word must
+ * appear, folded, in one of the values, in any order. Pass a title's every
+ * name (`titleSearchNames`, or the `searchNames` an admin endpoint sends) next
+ * to whatever else the box searches, so a title is found by the names people
+ * know it by wherever they look for it, not only in the main search.
+ */
+export function matchesSearchText(
+  query: string,
+  values: Iterable<string | number | null | undefined>,
+): boolean {
+  const words = foldTitleText(query).split(" ").filter(Boolean);
+  if (words.length === 0) return true;
+  const folded: string[] = [];
+  for (const value of values) {
+    if (value === null || value === undefined || value === "") continue;
+    folded.push(foldTitleText(String(value)));
+  }
+  return words.every((word) => folded.some((text) => text.includes(word)));
+}
+
+/**
+ * Every name a title can be found by: the one it is shown under, its original
+ * title, the provider's names in other languages, and the names an
+ * administrator added. An administrator may rename a title, and it must still
+ * be found by the names people know.
+ */
+export function titleSearchNames(item: MediaItem): string[] {
+  return [
+    item.Name,
+    item.OriginalTitle,
+    ...Object.values(item.LocalizedTitles ?? {}),
+    ...(item.SearchAliases ?? []),
+  ].filter((value): value is string => Boolean(value));
+}
+
+/** Whether the typed text finds a title by any of its names. */
+export function matchesTitleQuery(item: MediaItem, query: string): boolean {
+  return matchesSearchText(query, titleSearchNames(item));
+}

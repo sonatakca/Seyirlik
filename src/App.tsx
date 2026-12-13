@@ -31,6 +31,7 @@ import { LibraryAliasPage } from "./pages/LibraryAliasPage";
 import { LoginPage } from "./pages/LoginPage";
 import { PlayerPage } from "./pages/PlayerPage";
 import { ReaderPage } from "./pages/ReaderPage";
+import { TapuBridgePage } from "./pages/TapuBridgePage";
 import { NotificationAnnouncer } from "./components/notifications/NotificationAnnouncer";
 import { useTaskNotifications } from "./hooks/useTaskNotifications";
 import { setPageTitle } from "./lib/pageTitle";
@@ -118,8 +119,14 @@ const MyListPage = lazy(async () => ({
 const CurationPage = lazy(async () => ({
   default: (await import("./pages/admin/CurationPage")).CurationPage,
 }));
+const MotionLabPage = lazy(async () => ({
+  default: (await import("./pages/MotionLabPage")).MotionLabPage,
+}));
 const SkeletonLabPage = lazy(async () => ({
   default: (await import("./pages/SkeletonLabPage")).SkeletonLabPage,
+}));
+const SignupPage = lazy(async () => ({
+  default: (await import("./pages/SignupPage")).SignupPage,
 }));
 const UserManagementPage = lazy(async () => ({
   default: (await import("./pages/UserManagementPage")).UserManagementPage,
@@ -404,6 +411,14 @@ export default function App() {
       <Routes>
         <Route element={<RouteTransitionOutlet />}>
           <Route path="/login" element={<LoginPage />} />
+          <Route
+            path="/signup"
+            element={
+              <Suspense fallback={<LoadingSpinner label="" />}>
+                <SignupPage />
+              </Suspense>
+            }
+          />
         </Route>
 
         {/* Outside the server check on purpose: these are for when the server
@@ -419,6 +434,8 @@ export default function App() {
             }
           />
           <Route path="/downloads/watch/:itemId" element={<PlayerPage />} />
+          {/* The game's sign-in: only the remembered name is handed over. */}
+          <Route path="/tapu" element={<TapuBridgePage />} />
           <Route
             path="/alerts"
             element={
@@ -515,6 +532,7 @@ export default function App() {
                   {/* The editor grew past the home page; the old path is kept so
                     a bookmark still lands somewhere real. */}
                   <Route path="/dev/home-curation" element={<CurationPage />} />
+                  <Route path="/dev/motion-lab" element={<MotionLabPage />} />
                   {import.meta.env.DEV ? (
                     <Route
                       path="/dev/skeleton-lab"

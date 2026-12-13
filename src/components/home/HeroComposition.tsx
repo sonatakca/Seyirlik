@@ -21,6 +21,7 @@ import type { SampleRegion } from "../../lib/logoShadow";
 import { getStageImageCandidates } from "../hero/heroModel";
 import { sampleUrl, useLogoShadow } from "./logoShadowStyle";
 import { useRegisterNavbarBackdrop } from "../../lib/navbarBackdrop";
+import { CENTRE_FOCUS, POSTER_FOCUS } from "../../lib/imageFocus";
 import { useBakedLogoShadows } from "./useBakedLogoShadows";
 import {
   measureWords,
@@ -28,14 +29,17 @@ import {
   type DrawnSize,
 } from "./useReportedSize";
 import {
-  QUEUE_TITLE_BOX,
   TITLE_SCALE,
   heroForm,
   heroFrameRadius,
+  miniatureArtworkUrl,
+  miniatureCover,
+  queueTitleBox,
   queueTitleTransform,
   stageness,
   tallFootGradient,
   type HeroLayout,
+  type HeroPlace,
   type Placement,
   type StageSize,
 } from "./homeHeroModel";
@@ -88,18 +92,23 @@ export function createCompositionMotion(
   };
 }
 
-const QUEUE_LOGO_REGION: SampleRegion = {
-  left: QUEUE_TITLE_BOX.left,
-  top: 1 - QUEUE_TITLE_BOX.bottom - QUEUE_TITLE_BOX.height,
-  width: QUEUE_TITLE_BOX.width,
-  height: QUEUE_TITLE_BOX.height,
-};
+function queueLogoRegion(align: HeroPlace): SampleRegion {
+  const box = queueTitleBox(align);
+  return {
+    left: box.left,
+    top: 1 - box.bottom - box.height,
+    width: box.width,
+    height: box.height,
+  };
+}
 
 interface HeroCompositionProps {
   item: MediaItem;
   stage: StageSize;
   /** Where the title sits in the frame; the copy overlay reads the same. */
   titleBox: HeroLayout["title"];
+  /** Centred, the title stands in the middle of its box and grows from there. */
+  titleAlign?: HeroPlace;
   /**
    * The tallest a logo may be drawn at full size. Every logo takes the title
    * box's width and grows upward as its own proportions ask; only a logo
@@ -153,6 +162,7 @@ export function HeroComposition({
   item,
   stage,
   titleBox,
+  titleAlign = "left",
   logoMaxHeight,
   motion: m,
   slotScale,
@@ -191,10 +201,16 @@ export function HeroComposition({
    * printed title away and the logo comes up in its place.
    */
   const isPoster = artwork?.type === "poster";
+  // The point of the picture each crop keeps in view: a poster's top, or the
+  // backdrop's chosen focus, or its centre.
+  const focus = isPoster ? POSTER_FOCUS : (artwork?.focus ?? CENTRE_FOCUS);
   // On stage the artwork is what the navbar stands on. Its box is the stage
   // itself, where the frame comes to rest, so a lift still under way does
   // not skew where the navbar's wordmark falls on it.
   const artworkUrl = artwork?.url;
+  const miniatureUrl = artworkUrl
+    ? miniatureArtworkUrl(artworkUrl, stage.width * slotScale)
+    : undefined;
   const navbarBackdrop = useMemo(
     () =>
       isStage && artworkUrl
@@ -204,10 +220,10 @@ export function HeroComposition({
               (
                 frameRef.current?.parentElement ?? document.body
               ).getBoundingClientRect(),
-            position: { x: 0.5, y: isPoster ? 0 : 0.5 },
+            focus,
           }
         : null,
-    [isStage, artworkUrl, isPoster],
+    [isStage, artworkUrl, focus],
   );
   useRegisterNavbarBackdrop(navbarBackdrop);
   const fallbackLogoUrl = item.ImageTags?.Logo
@@ -230,12 +246,21 @@ export function HeroComposition({
   // reads at that size; on stage it is at its own place and size. Between
   // the two it follows the frame's scale, so a lift carries it smoothly.
   const queueMove = useMemo(
-    () => queueTitleTransform({ ...stage, height: queueHeight }, titleBox),
-    [stage, titleBox, queueHeight],
+    () =>
+      queueTitleTransform(
+        { ...stage, height: queueHeight },
+        titleBox,
+        titleAlign,
+      ),
+    [stage, titleBox, queueHeight, titleAlign],
   );
   // A black silhouette of the logo under it, as strong as the artwork needs,
   // for as long as the frame is a miniature.
-  const shadow = useLogoShadow(logoUrl, artwork?.url, QUEUE_LOGO_REGION);
+  const shadow = useLogoShadow(
+    logoUrl,
+    artwork?.url,
+    queueLogoRegion(titleAlign),
+  );
   // On stage the logo is measured where it rests, at its resting size.
   const stageLogoRegion = useMemo<SampleRegion>(() => {
     const height = titleBox.height * titleRestScale;
@@ -263,6 +288,7 @@ export function HeroComposition({
   });
   const pictureRef = useRef<HTMLDivElement>(null);
   const artworkRef = useRef<HTMLImageElement>(null);
+  const miniatureRef = useRef<HTMLImageElement>(null);
   const hairlineRef = useRef<HTMLDivElement>(null);
   const trailerRef = videoRef;
   const footRef = useRef<HTMLDivElement>(null);
@@ -278,7 +304,6 @@ export function HeroComposition({
   // Big enough that, scaled down to the smallest radius, a clipping box still
   // reaches past the whole stage from its corner.
   const big = Math.ceil(3 * Math.max(stage.width, stage.height));
-  const objectY = isPoster ? 0 : 0.5;
 
   const sources = useMemo(
     () => [m.x, m.y, m.scale, m.dim, m.titleScale, m.titleY, m.trailer],
@@ -308,6 +333,13 @@ export function HeroComposition({
       // The title stands on the frame's foot, which a short frame raises.
       const titleY =
         queueMove.y * (1 - toStage) + rise * toStage - (stage.height - height);
+      // It grows from its box's bottom-left corner. A centred title, centred
+      // in its miniature too, is held on the frame's middle all the way, so
+      // it never slides sideways as the frame grows.
+      const titleX =
+        titleAlign === "centre"
+          ? ((1 - titleScale) * titleBox.width) / 2
+          : queueMove.x * (1 - toStage);
       const trailer = m.trailer.get(at);
       // A hairline that stays one pixel on screen in a slot, gone by the
       // time the frame fills the stage.
@@ -335,8 +367,17 @@ export function HeroComposition({
           artworkRef.current,
           {
             transform: natural
-              ? coverFit(natural, stage, height, objectY).transform
+              ? coverFit(natural, stage, height, focus).transform
               : "none",
+          },
+        ],
+        [
+          miniatureRef.current,
+          {
+            transform: natural
+              ? coverFit(natural, stage, height, focus).transform
+              : "none",
+            opacity: miniatureCover(scale, slotScale),
           },
         ],
         [
@@ -357,7 +398,7 @@ export function HeroComposition({
         [
           titleRef.current,
           {
-            transform: `translate(${queueMove.x * (1 - toStage)}px, ${titleY}px) scale(${titleScale})`,
+            transform: `translate(${titleX}px, ${titleY}px) scale(${titleScale})`,
             opacity: 1 - 0.08 * trailer,
           },
         ],
@@ -375,7 +416,7 @@ export function HeroComposition({
       queueMove,
       big,
       natural,
-      objectY,
+      focus,
       isPoster,
       stageShadow.strength,
       Boolean(trailerUrl),
@@ -383,6 +424,8 @@ export function HeroComposition({
       Boolean(baked.queue),
       Boolean(baked.halo),
       form,
+      titleAlign,
+      titleBox.width,
     ],
   );
 
@@ -437,7 +480,7 @@ export function HeroComposition({
           // the faces are, and loses its foot, where the lettering is.
           style={
             natural
-              ? coverFit(natural, stage, stage.height, objectY).rect
+              ? coverFit(natural, stage, stage.height, focus).rect
               : isPoster
                 ? { objectPosition: "50% 0%" }
                 : undefined
@@ -453,6 +496,38 @@ export function HeroComposition({
           }}
           onError={() => setFailed((current) => [...current, artwork.url])}
         />
+      ) : null}
+      {/* The same artwork at a miniature's size, over the full one while the
+          frame is small. Safari draws a moving layer by shrinking its whole
+          bitmap on the GPU, with no smoothing, so fine detail in a full-size
+          picture shrunk to a slot breaks into grain while it moves and
+          snaps back when it stops. Drawn near its own size, it holds still. */}
+      {artwork && miniatureUrl ? (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 transition-opacity duration-500 ${
+            isArtworkLoaded && isRevealed ? "opacity-100" : "opacity-0"
+          }`}
+        >
+          <img
+            ref={miniatureRef}
+            src={miniatureUrl}
+            alt=""
+            draggable={false}
+            loading="eager"
+            decoding="async"
+            className={`absolute origin-top-left select-none ${
+              natural ? "max-w-none" : "inset-0 h-full w-full object-cover"
+            } ${artwork.type === "primary" ? "blur-2xl" : ""}`}
+            style={
+              natural
+                ? coverFit(natural, stage, stage.height, focus).rect
+                : isPoster
+                  ? { objectPosition: "50% 0%" }
+                  : undefined
+            }
+          />
+        </div>
       ) : null}
 
       {trailerUrl ? (
@@ -499,7 +574,7 @@ export function HeroComposition({
             }`}
           >
             <div
-              className="relative"
+              className={`relative ${titleAlign === "centre" ? "mx-auto" : ""}`}
               style={{
                 width: baked.aspect
                   ? `min(100%, ${logoMaxHeight * baked.aspect}px)`
@@ -549,7 +624,11 @@ export function HeroComposition({
                   alt={isStage ? title : ""}
                   draggable={false}
                   onLoad={() => setIsLogoLoaded(true)}
-                  className="relative block h-auto w-full select-none object-contain object-left-bottom"
+                  className={`relative block h-auto w-full select-none object-contain ${
+                    titleAlign === "centre"
+                      ? "object-bottom"
+                      : "object-left-bottom"
+                  }`}
                   style={{ maxHeight: logoMaxHeight }}
                 />
               </div>
@@ -559,7 +638,9 @@ export function HeroComposition({
           <div ref={presenceRef}>
             <h2
               ref={letteringRef}
-              className="text-cinematic-title font-black uppercase leading-[0.9] text-white"
+              className={`text-cinematic-title font-black uppercase leading-[0.9] text-white ${
+                titleAlign === "centre" ? "text-center" : ""
+              }`}
               style={{
                 fontSize:
                   form === "tall"

@@ -23,6 +23,8 @@ export interface ImageRefDto {
   tag: string;
   width?: number;
   height?: number;
+  /** The point a crop keeps in view; absent means the picture's centre. */
+  focus?: { x: number; y: number };
 }
 
 export interface ItemImagesDto {
@@ -54,6 +56,15 @@ export interface ItemDto {
   title: string;
   sortTitle: string;
   originalTitle?: string;
+  /**
+   * The provider's name per language (`{"tr": …, "en": …}`): for search, and
+   * the name an episode is shown by in each language.
+   */
+  localizedTitles?: Record<string, string>;
+  /** An episode's overview per language. */
+  localizedOverviews?: Record<string, string>;
+  /** Names an administrator added so search finds the title by them too. */
+  searchAliases?: string[];
   overview?: string;
   tagline?: string;
   productionYear?: number;
@@ -77,8 +88,22 @@ export interface ItemDto {
   isMissing: boolean;
   /** Fine logo placement on the card, or null when never adjusted. */
   logoLayout: { x: number; y: number; width: number; shadow: number } | null;
+  seriesLogoLayout?: { x: number; y: number; width: number; shadow: number };
   images: ItemImagesDto;
   userState?: UserItemStateDto;
+  /** The file this episode plays from, when that file holds several. */
+  playAs?: { mediaFileId: string; startMs?: number; endMs?: number };
+  /** Every episode in that file, in playing order. */
+  fileParts?: FilePartDto[];
+}
+
+export interface FilePartDto {
+  itemId: string;
+  title: string;
+  indexNumber?: number;
+  parentIndexNumber?: number;
+  startMs?: number;
+  endMs?: number;
 }
 
 export interface LibraryDto {

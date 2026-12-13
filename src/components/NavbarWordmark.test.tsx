@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { beginLoadingActivity } from "../lib/loadingActivity";
 import {
   NavbarWordmark,
+  WORDMARK_ACCENT_HOLD_MS,
   WORDMARK_FRAME_MS,
   WORDMARK_LOADING_TAIL_MS,
 } from "./NavbarWordmark";
@@ -30,15 +31,15 @@ describe("NavbarWordmark", () => {
     delete document.documentElement.dataset.accentTheme;
   });
 
-  it("rests on the accent colour when nothing is loading", () => {
+  it("rests on white when nothing is loading", () => {
     const { container } = render(<NavbarWordmark />);
 
-    expect(shownAccent(container)).toBe("Gold");
+    expect(shownAccent(container)).toBe("White");
     advanceFrames(12);
-    expect(shownAccent(container)).toBe("Gold");
+    expect(shownAccent(container)).toBe("White");
   });
 
-  it("cycles in palette order while loading, then 2.5s more, then lands on the accent", () => {
+  it("cycles in palette order while loading, then 2.5s more, lands on the accent, holds it, then turns white", () => {
     const { container } = render(<NavbarWordmark />);
     let end = () => {};
     act(() => {
@@ -58,11 +59,20 @@ describe("NavbarWordmark", () => {
     expect(shownAccent(container)).toBe("Warm Red");
     advanceFrames(1);
     expect(shownAccent(container)).toBe("Amber");
-    // Past the tail it comes round to the accent and stays there.
+    // Past the tail it comes round to the accent and holds it a second
+    // (from the frame where the cycle sees it has landed), then turns white.
     advanceFrames(1);
     expect(shownAccent(container)).toBe("Gold");
-    advanceFrames(12);
+    act(() => {
+      vi.advanceTimersByTime(WORDMARK_ACCENT_HOLD_MS - 10);
+    });
     expect(shownAccent(container)).toBe("Gold");
+    act(() => {
+      vi.advanceTimersByTime(WORDMARK_FRAME_MS + 10);
+    });
+    expect(shownAccent(container)).toBe("White");
+    advanceFrames(12);
+    expect(shownAccent(container)).toBe("White");
   });
 
   it("stops within half a second of the tail ending", () => {
@@ -83,8 +93,33 @@ describe("NavbarWordmark", () => {
       );
     });
     expect(shownAccent(container)).toBe("Gold");
-    advanceFrames(12);
+    act(() => {
+      vi.advanceTimersByTime(WORDMARK_FRAME_MS + WORDMARK_ACCENT_HOLD_MS);
+    });
+    expect(shownAccent(container)).toBe("White");
+  });
+
+  it("goes back to the colours at once when a load starts during the hold", () => {
+    const { container } = render(<NavbarWordmark />);
+    let end = () => {};
+    act(() => {
+      end = beginLoadingActivity();
+    });
+    act(() => end());
+    act(() => {
+      vi.advanceTimersByTime(WORDMARK_LOADING_TAIL_MS + 500);
+    });
     expect(shownAccent(container)).toBe("Gold");
+    act(() => {
+      end = beginLoadingActivity();
+    });
+    advanceFrames(1);
+    expect(shownAccent(container)).toBe("Olive");
+    act(() => {
+      vi.advanceTimersByTime(WORDMARK_ACCENT_HOLD_MS);
+    });
+    expect(shownAccent(container)).not.toBe("White");
+    act(() => end());
   });
 
   it("keeps cycling after even a very short load", () => {
@@ -109,7 +144,7 @@ describe("NavbarWordmark", () => {
     // wordmark's own box, drawing a dark rectangle behind the letters.
     expect(wordmark.style.filter).toBe("");
     const images = wordmark.querySelectorAll("img");
-    expect(images).toHaveLength(12);
+    expect(images).toHaveLength(18);
     for (const image of images) expect(image.style.filter).toBe("");
     // The shadows overhang the box by their reach, under the letters.
     const shadows = Array.from(images).slice(0, 6);
@@ -122,12 +157,21 @@ describe("NavbarWordmark", () => {
     expect(wordmark.dataset.shadowStrength).toBe("1.00");
   });
 
-  it("follows an accent change", async () => {
+  it("lands on a changed accent", async () => {
     const { container } = render(<NavbarWordmark />);
 
     await act(async () => {
       document.documentElement.dataset.accentTheme = "Teal";
       await Promise.resolve();
+    });
+    expect(shownAccent(container)).toBe("White");
+    let end = () => {};
+    act(() => {
+      end = beginLoadingActivity();
+    });
+    act(() => end());
+    act(() => {
+      vi.advanceTimersByTime(WORDMARK_LOADING_TAIL_MS + 500);
     });
     expect(shownAccent(container)).toBe("Teal");
   });

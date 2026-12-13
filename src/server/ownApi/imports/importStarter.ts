@@ -17,8 +17,10 @@ import type { ImportRecord, ImportRepository } from "./importRepository";
 export interface ImportSourceResolution {
   /** Absolute path SABnzbd reported for the finished download. */
   readonly downloadPath: string;
+  /** The machine whose download client finished it, when one is recorded. */
+  readonly downloadMachine?: string;
   readonly target: {
-    readonly kind: "movie" | "season" | "episode";
+    readonly kind: "movie" | "series" | "season" | "episode";
     readonly title: string;
     readonly year?: number;
     readonly season?: number;
@@ -45,6 +47,12 @@ export interface ImportStarterOptions {
   /** Where the library for a target kind lives. */
   readonly libraryRootFor: (kind: string) => string | undefined;
   /** What the acquisition says it downloaded, and for what. */
+  /**
+   * The machine this process works for. An import is planned only where its
+   * download finished: the files are on that machine's disk, and the
+   * download root checked below is this machine's.
+   */
+  readonly machine?: string;
   readonly resolveAcquisition: (
     acquisitionId: string,
   ) => Promise<ImportSourceResolution | null>;
@@ -64,6 +72,7 @@ export function createImportStarter({
   downloadRoot,
   libraryRootFor,
   resolveAcquisition,
+  machine,
 }: ImportStarterOptions): ImportStarter {
   return async (acquisitionId, overrides = {}) => {
     const resolved = await resolveAcquisition(acquisitionId);
@@ -79,6 +88,13 @@ export function createImportStarter({
      * authorised is a misconfiguration, and following it would put the
      * importer somewhere nobody agreed to.
      */
+    const self = machine?.trim() || undefined;
+    if (self && resolved.downloadMachine && resolved.downloadMachine !== self) {
+      throw validationError(
+        `That download finished on ${resolved.downloadMachine}; its import has to be planned there.`,
+      );
+    }
+    const owner = resolved.downloadMachine ?? self;
     const absolute = path.resolve(resolved.downloadPath);
     if (!isPathInsideRoot(path.resolve(downloadRoot), absolute)) {
       throw validationError(
@@ -91,8 +107,15 @@ export function createImportStarter({
       .join("/");
 
     const kind = overrides.kind ?? resolved.target.kind ?? "movie";
-    if (kind !== "movie" && kind !== "season" && kind !== "episode") {
-      throw validationError("The kind must be movie, season or episode.");
+    if (
+      kind !== "movie" &&
+      kind !== "series" &&
+      kind !== "season" &&
+      kind !== "episode"
+    ) {
+      throw validationError(
+        "The kind must be movie, series, season or episode.",
+      );
     }
     const libraryRoot = libraryRootFor(kind);
     if (!libraryRoot) {
@@ -119,12 +142,15 @@ export function createImportStarter({
       libraryRoot: path.resolve(libraryRoot),
       sourceRelative,
       isUpgrade: overrides.isUpgrade === true,
+      ...(owner ? { machine: owner } : {}),
     });
 
     const taskId = await queue.enqueue({
       jobType: IMPORT_JOB_TYPES.run,
       payload: { importId: record.id },
       dedupeKey: importRunDedupeKey(record.id),
+      // Runs where the files are.
+      ...(owner ? { machine: owner } : {}),
     });
     return { record, taskId };
   };

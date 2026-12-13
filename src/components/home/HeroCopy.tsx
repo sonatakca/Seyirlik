@@ -123,16 +123,24 @@ export function HeroCopyBlock({
   const titleScale = isOverviewOpen
     ? layout.titleScale.open
     : layout.titleScale.rest;
+  const isCentred = layout.align === "centre";
+  // Centred, the copy's lines stand in the middle of its column, so the
+  // target is the whole column, and the title's width round the same middle.
+  const targetWidth = Math.max(
+    (isCentred ? null : copyWidth) ?? layout.copy.width,
+    title.width * titleScale,
+  );
+  const targetLeft = isCentred
+    ? layout.copy.left + (layout.copy.width - targetWidth) / 2
+    : layout.copy.left;
   return (
     <>
       <div
         className="absolute z-[6]"
         style={{
-          left: layout.copy.left - HOVER_ROOM_PX.side,
+          left: targetLeft - HOVER_ROOM_PX.side,
           bottom: layout.copy.bottom,
-          width:
-            Math.max(copyWidth ?? layout.copy.width, title.width * titleScale) +
-            HOVER_ROOM_PX.side * 2,
+          width: targetWidth + HOVER_ROOM_PX.side * 2,
           // The resting title and its copy; while open, the risen, full-size
           // title too, so the pointer can move onto it without closing it.
           height:
@@ -161,7 +169,7 @@ export function HeroCopyBlock({
         <div
           className="pointer-events-none absolute"
           style={{
-            left: HOVER_ROOM_PX.side,
+            left: HOVER_ROOM_PX.side + layout.copy.left - targetLeft,
             bottom: 0,
             width: layout.copy.width,
             height: layout.copy.height,
@@ -175,7 +183,10 @@ export function HeroCopyBlock({
                 stage={stage}
                 layout={layout}
                 factsRegion={{
-                  left: layout.copy.left / stage.width,
+                  left:
+                    (isCentred
+                      ? (stage.width - Math.min(layout.factsWidth, 340)) / 2
+                      : layout.copy.left) / stage.width,
                   top:
                     1 -
                     (layout.copy.bottom + layout.copy.height) / stage.height,
@@ -201,8 +212,13 @@ export function HeroCopyBlock({
           className="absolute z-[6]"
           style={{
             left: dock.left,
-            top: withQueue ? queueSlots(stage)[0]?.y : undefined,
-            bottom: withQueue ? undefined : dock.bottom,
+            // On the left, its foot is level with the queue's.
+            top:
+              withQueue && layout.dockFoot === null
+                ? queueSlots(stage)[0]?.y
+                : undefined,
+            bottom:
+              layout.dockFoot ?? (withQueue ? undefined : dock.bottom),
             width: dock.width,
           }}
         >
@@ -242,10 +258,17 @@ export function HeroCopyBlock({
 /** Between the dock and the bar over it. */
 export const DOCK_ASIDE_GAP_PX = 10;
 
+/** `aria-keyshortcuts` spells keys by name, not by the glyph a hint shows. */
+const KEY_NAMES: Record<string, string> = {
+  "←": "ArrowLeft",
+  "→": "ArrowRight",
+};
+
 export function HeroControlButton({
   label,
   onClick,
   disabled,
+  shortcut,
   touch = false,
   className = "",
   children,
@@ -253,16 +276,19 @@ export function HeroControlButton({
   label: string;
   onClick: () => void;
   disabled?: boolean;
+  /** The key that does the same, shown in the tooltip. */
+  shortcut?: string;
   /** A phone's control: a full 44px touch target. */
   touch?: boolean;
   className?: string;
   children: ReactNode;
 }) {
   return (
-    <Tooltip content={label} placement="top">
+    <Tooltip content={label} shortcut={shortcut} placement="top">
       <button
         type="button"
         aria-label={label}
+        aria-keyshortcuts={shortcut ? KEY_NAMES[shortcut] : undefined}
         onClick={onClick}
         disabled={disabled}
         className={`${touch ? "h-11 w-11" : "h-9 w-9"} ${className} flex items-center justify-center rounded-full text-white/85 transition hover:bg-white/[0.12] hover:text-white active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-40`}
@@ -273,21 +299,9 @@ export function HeroControlButton({
   );
 }
 
-/**
- * Room around the overview's reveal for its text's shade: the sides and top
- * get the shade's full reach, the foot only as much as the gap above the
- * actions allows.
- *
- * The reveal still needs an edge there, because the overview rises from
- * under the facts and must not show below them over the actions, but the
- * edge is a fade, not a cut: the foot fades out over its whole height, so a
- * line rising through it fades in, and the last line's shadow at rest thins
- * out instead of stopping in a straight line. The text itself ends where the
- * fade begins, so it is never dimmed at rest.
- */
-const OVERVIEW_SHADE_ROOM_PX = 40;
-const OVERVIEW_SHADE_FOOT_PX = 12;
-const OVERVIEW_REVEAL_MASK = `linear-gradient(to bottom, #000 calc(100% - ${OVERVIEW_SHADE_FOOT_PX}px), transparent 100%)`;
+
+/** The scrollbar's room beside the overview's lines, inside its panel. */
+const OVERVIEW_SCROLL_GUTTER_PX = 11;
 
 /**
  * How bright the copy under the title needs to be, 0–1, from the brightness
@@ -337,9 +351,8 @@ function useCopyShade(
  * stands on the dark-art one.
  *
  * It is a filter, not a text shadow, because a filter is drawn after the
- * text is truncated and clamped: a text shadow is clipped with the text, and
- * ends in a rectangle. The widest blur, 20px, fits the overview's room
- * (OVERVIEW_SHADE_ROOM_PX).
+ * text is truncated: a text shadow is clipped with the text, and ends in a
+ * rectangle. The overview needs none: it stands in a panel of its own.
  */
 function copyTextStyle(shade: number, restingAlpha: number): CSSProperties {
   const a = (value: number) => value.toFixed(3);
@@ -409,12 +422,18 @@ function HeroCopy({
     .filter(Boolean)
     .join("  ·  ");
 
-  // The facts ride up with the title as the overview opens, and the
-  // overview comes up from under them as they rise off it: both baked from
-  // the overview's course, so the compositor plays them.
+  // The facts and the overview's panel ride up with the title as the
+  // overview opens, the panel fading in on the way, and back down with it as
+  // it closes: all baked from the overview's course, which the title's rise
+  // and growth are linear in, so the compositor plays them in step. On home
+  // the panel grows with the title too, from its top edge, so it reaches its
+  // own size just as the title reaches its open one.
+  const { rest: restScale, open: openScale } = layout.panelGrows
+    ? layout.titleScale
+    : { rest: 1, open: 1 };
   const factsRowRef = useRef<HTMLDivElement>(null);
+  const overviewPanelRef = useRef<HTMLDivElement>(null);
   const overviewTextRef = useRef<HTMLParagraphElement | null>(null);
-  const overviewTravel = layout.overviewHeight + OVERVIEW_SHADE_FOOT_PX;
   useBake(
     [overview],
     (at) => {
@@ -422,19 +441,42 @@ function HeroCopy({
       return [
         [
           factsRowRef.current,
-          { transform: `translateY(${-value * layout.overviewLift}px)` },
+          {
+            transform: `translateY(${-value * layout.overviewLift}px)`,
+          },
         ],
         [
-          overviewTextRef.current,
+          overviewPanelRef.current,
           {
-            transform: `translateY(${overviewTravel * (1 - value)}px)`,
+            transform: `translateY(${layout.overviewLift * (1 - value)}px) scale(${
+              (restScale + (openScale - restScale) * value) / openScale
+            })`,
             opacity: value,
           },
         ],
       ];
     },
-    [layout.overviewLift, overviewTravel, Boolean(metadata.overview)],
+    [
+      layout.overviewLift,
+      restScale,
+      openScale,
+      Boolean(metadata.overview),
+    ],
   );
+
+  // Once the overview has fully closed, the story starts again from the top
+  // the next time it opens; opened again while still closing, it keeps its
+  // place.
+  useEffect(() => {
+    if (isOverviewOpen) return undefined;
+    const timer = window.setTimeout(
+      () => {
+        if (overviewTextRef.current) overviewTextRef.current.scrollTop = 0;
+      },
+      reduceMotion ? 0 : HERO_MOTION.overviewS * 1000,
+    );
+    return () => window.clearTimeout(timer);
+  }, [isOverviewOpen, reduceMotion]);
 
   // The copy changes with the title by fading in place: only the title and
   // the artwork travel.
@@ -467,57 +509,75 @@ function HeroCopy({
     >
       {/* Fixed rows: the title above sits at the same height for every
           title. The facts ride up with the title as the overview opens. */}
-      <div
-        ref={factsRowRef}
-        className="absolute inset-x-0 top-0"
-        style={{ height: COPY_ROWS.factsPx }}
-      >
-        <motion.p
-          ref={factsRef}
-          variants={line(0)}
-          className="truncate text-[0.8125rem] font-bold leading-5 tracking-[0.04em]"
-          style={{ ...copyTextStyle(shade, 0.72), maxWidth: layout.factsWidth }}
+      {layout.showFacts ? (
+        <div
+          ref={factsRowRef}
+          className="absolute inset-x-0 top-0"
+          style={{ height: COPY_ROWS.factsPx }}
         >
-          {facts}
-        </motion.p>
-      </div>
+          <motion.p
+            ref={factsRef}
+            variants={line(0)}
+            className={`truncate text-[0.8125rem] font-bold leading-5 tracking-[0.04em] ${
+              layout.align === "centre" ? "mx-auto text-center" : ""
+            }`}
+            style={{ ...copyTextStyle(shade, 0.72), maxWidth: layout.factsWidth }}
+          >
+            {facts}
+          </motion.p>
+        </div>
+      ) : null}
       {metadata.overview ? (
         <div
           id={overviewId}
-          className="pointer-events-none absolute overflow-hidden"
+          className="pointer-events-none absolute flex items-end"
           style={{
-            // The reveal's clip, widened by the room the text's shade needs,
-            // and soft along the foot (see OVERVIEW_SHADE_FOOT_PX).
-            WebkitMaskImage: OVERVIEW_REVEAL_MASK,
-            maskImage: OVERVIEW_REVEAL_MASK,
-            left: -OVERVIEW_SHADE_ROOM_PX,
-            right: -OVERVIEW_SHADE_ROOM_PX,
+            // The text column, widened by the panel's own sides, so the text
+            // keeps the column's edge.
+            left: -COPY_ROWS.overviewPanelPadXPx,
+            right: -COPY_ROWS.overviewPanelPadXPx,
             bottom:
-              (layout.form === "wide"
+              layout.form === "wide"
                 ? 0
-                : COPY_ROWS.actionsPx + layout.actionsGap) -
-              OVERVIEW_SHADE_FOOT_PX,
-            height:
-              layout.overviewHeight +
-              OVERVIEW_SHADE_ROOM_PX +
-              OVERVIEW_SHADE_FOOT_PX,
-            padding: `${OVERVIEW_SHADE_ROOM_PX}px ${OVERVIEW_SHADE_ROOM_PX}px ${OVERVIEW_SHADE_FOOT_PX}px`,
+                : COPY_ROWS.actionsPx + layout.actionsGap,
+            height: layout.overviewHeight + COPY_ROWS.overviewPanelPadYPx * 2,
           }}
         >
-          <p
-            ref={(element) => {
-              overviewRef(element);
-              overviewTextRef.current = element;
-            }}
-            className="line-clamp-3 max-w-[46ch] font-semibold"
+          <div
+            ref={overviewPanelRef}
+            className={`hero-copy-panel w-fit max-w-full opacity-0 ${
+              layout.align === "centre" ? "mx-auto" : ""
+            }`}
             style={{
-              ...copyTextStyle(shade, 0.8),
-              fontSize: layout.overviewFontPx,
-              lineHeight: COPY_ROWS.overviewLineHeight,
+              transformOrigin: layout.align === "centre" ? "50% 0" : "0 0",
+              padding: `${COPY_ROWS.overviewPanelPadYPx}px ${COPY_ROWS.overviewPanelPadXPx}px`,
+              pointerEvents: isOverviewOpen ? "auto" : "none",
             }}
           >
-            {metadata.overview}
-          </p>
+            <p
+              ref={(element) => {
+                overviewRef(element);
+                overviewTextRef.current = element;
+              }}
+              // Three lines tall; a longer story scrolls rather than ending
+              // in an ellipsis.
+              className={`overflow-y-auto overscroll-contain font-semibold text-white/[0.88] [scrollbar-width:thin] ${
+                layout.align === "centre" ? "text-center" : ""
+              }`}
+              style={{
+                // Room each side for the scrollbar, taken from the panel's
+                // own padding, so it never lies over the text.
+                maxWidth: `calc(46ch + ${OVERVIEW_SCROLL_GUTTER_PX * 2}px)`,
+                paddingInline: OVERVIEW_SCROLL_GUTTER_PX,
+                marginInline: -OVERVIEW_SCROLL_GUTTER_PX,
+                fontSize: layout.overviewFontPx,
+                lineHeight: COPY_ROWS.overviewLineHeight,
+                maxHeight: layout.overviewHeight,
+              }}
+            >
+              {metadata.overview}
+            </p>
+          </div>
         </div>
       ) : null}
       {layout.form === "tall" ? (

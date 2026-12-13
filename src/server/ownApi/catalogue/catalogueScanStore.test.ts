@@ -6,19 +6,20 @@ describe("catalogue scan subtitle association", () => {
   it("moves sidecars off missing cuts and onto the active primary file", async () => {
     const calls: Array<{ sql: string; values: unknown[] | undefined }> = [];
     let released = false;
-    // One transaction on one client, so a scan and an upload cannot interleave.
+    // The replacement runs in one transaction on a client of its own.
+    const client = {
+      query: async (sql: string, values?: unknown[]) => {
+        calls.push({ sql, values });
+        return sql.includes("SELECT id FROM media_files")
+          ? { rows: [{ id: "active-file" }] }
+          : { rows: [] };
+      },
+      release: () => {
+        released = true;
+      },
+    };
     const pool = {
-      connect: async () => ({
-        query: async (sql: string, values?: unknown[]) => {
-          calls.push({ sql, values });
-          return sql.includes("SELECT id FROM media_files")
-            ? { rows: [{ id: "active-file" }] }
-            : { rows: [] };
-        },
-        release: () => {
-          released = true;
-        },
-      }),
+      connect: async () => client,
     } as unknown as DatabasePool;
 
     await createCatalogueScanStore(pool).replaceExternalSubtitles("item-1", [
@@ -32,13 +33,21 @@ describe("catalogue scan subtitle association", () => {
       },
     ]);
 
-    expect(calls[0]?.sql).toBe("BEGIN");
-    expect(calls[1]?.sql).toContain("missing_since IS NULL");
-    expect(calls[3]?.sql).toContain(
+    const statements = calls.map((call) => call.sql);
+    expect(statements[0]).toBe("BEGIN");
+    // Only a file that is still there can carry the sidecars.
+    expect(statements[1]).toContain("missing_since IS NULL");
+    const removal = calls.find((call) =>
+      call.sql.includes("DELETE FROM media_streams"),
+    );
+    expect(removal?.sql).toContain(
       "media_file_id IN (SELECT id FROM media_files WHERE item_id=$1)",
     );
-    expect(calls[3]?.values?.slice(0, 2)).toEqual(["item-1", "active-file"]);
-    expect(calls[4]?.values).toEqual([
+    expect(removal?.values).toEqual(["item-1", "active-file", []]);
+    const insert = calls.find((call) =>
+      call.sql.includes("INSERT INTO media_streams"),
+    );
+    expect(insert?.values).toEqual([
       "active-file",
       10_000,
       "subrip",
@@ -48,7 +57,7 @@ describe("catalogue scan subtitle association", () => {
       true,
       "Movies/Movie/Movie.tr.srt",
     ]);
-    expect(calls[5]?.sql).toBe("COMMIT");
+    expect(statements.at(-1)).toBe("COMMIT");
     expect(released).toBe(true);
   });
 });

@@ -12,6 +12,12 @@ import gold from "../assets/navbar-wordmark/gold.webp";
 import olive from "../assets/navbar-wordmark/olive.webp";
 import green from "../assets/navbar-wordmark/green.webp";
 import teal from "../assets/navbar-wordmark/teal.webp";
+import warmRedWhite from "../assets/navbar-wordmark/white/warm-red.webp";
+import amberWhite from "../assets/navbar-wordmark/white/amber.webp";
+import goldWhite from "../assets/navbar-wordmark/white/gold.webp";
+import oliveWhite from "../assets/navbar-wordmark/white/olive.webp";
+import greenWhite from "../assets/navbar-wordmark/white/green.webp";
+import tealWhite from "../assets/navbar-wordmark/white/teal.webp";
 import warmRedShadow from "../assets/navbar-wordmark/shadow/warm-red.webp";
 import amberShadow from "../assets/navbar-wordmark/shadow/amber.webp";
 import goldShadow from "../assets/navbar-wordmark/shadow/gold.webp";
@@ -19,6 +25,7 @@ import oliveShadow from "../assets/navbar-wordmark/shadow/olive.webp";
 import greenShadow from "../assets/navbar-wordmark/shadow/green.webp";
 import tealShadow from "../assets/navbar-wordmark/shadow/teal.webp";
 import { ACCENT_THEMES } from "../lib/accentTheme";
+import { HERO_MOTION, heroMotionDefaults } from "./home/homeHeroModel";
 import {
   isLoadingActivityPending,
   subscribeLoadingActivity,
@@ -35,13 +42,15 @@ import {
 } from "./navbarWordmarkShadow";
 
 // Palette order, which is also the cycle order. Names match ACCENT_THEMES.
+// The frames are not the same letters recoloured: each is drawn on its own,
+// so each has its own white, with exactly its own shape.
 const FRAMES = [
-  { accent: "Warm Red", src: warmRed, shadow: warmRedShadow },
-  { accent: "Amber", src: amber, shadow: amberShadow },
-  { accent: "Gold", src: gold, shadow: goldShadow },
-  { accent: "Olive", src: olive, shadow: oliveShadow },
-  { accent: "Green", src: green, shadow: greenShadow },
-  { accent: "Teal", src: teal, shadow: tealShadow },
+  { accent: "Warm Red", src: warmRed, white: warmRedWhite, shadow: warmRedShadow },
+  { accent: "Amber", src: amber, white: amberWhite, shadow: amberShadow },
+  { accent: "Gold", src: gold, white: goldWhite, shadow: goldShadow },
+  { accent: "Olive", src: olive, white: oliveWhite, shadow: oliveShadow },
+  { accent: "Green", src: green, white: greenWhite, shadow: greenShadow },
+  { accent: "Teal", src: teal, white: tealWhite, shadow: tealShadow },
 ].map((frame) => ({ ...frame, luminance: accentLuminance(frame.accent) }));
 
 /** The letters' luminance: each frame is drawn in its accent's colour. */
@@ -52,11 +61,19 @@ function accentLuminance(name: string): number {
   return relativeLuminance(value >> 16, (value >> 8) & 255, value & 255);
 }
 
-// One full lap in half a second, the pace of the brand loading animation.
-export const WORDMARK_FRAME_MS = 500 / FRAMES.length;
+// Its timings live with the home hero's (`HERO_MOTION.logo*`), where the
+// motion lab can tune them; each is read as a cycle starts. A lap is one turn
+// through the palette; the cycle keeps going for some laps after loading
+// ends; then it holds the accent colour, and fades to white.
+const frameMs = () => (HERO_MOTION.logoLapS * 1000) / FRAMES.length;
+const tailMs = () => HERO_MOTION.logoTailLaps * HERO_MOTION.logoLapS * 1000;
 
-// How long the cycle keeps going after loading has finished.
-export const WORDMARK_LOADING_TAIL_MS = 2500;
+const DEFAULTS = heroMotionDefaults();
+export const WORDMARK_FRAME_MS = (DEFAULTS.logoLapS * 1000) / FRAMES.length;
+export const WORDMARK_LOADING_TAIL_MS =
+  DEFAULTS.logoTailLaps * DEFAULTS.logoLapS * 1000;
+export const WORDMARK_ACCENT_HOLD_MS = DEFAULTS.logoHoldS * 1000;
+export const WORDMARK_WHITE_FADE_MS = DEFAULTS.logoFadeS * 1000;
 
 function subscribeAccentTheme(listener: () => void): () => void {
   const observer = new MutationObserver(listener);
@@ -81,10 +98,27 @@ function getAccentThemeName(): string | undefined {
 const SHADOW_FRAME_STYLE = getWordmarkShadowFrameStyle();
 
 /**
- * The wordmark in the current accent colour. While anything is loading it
- * cycles through the palette, and keeps cycling for a further 2.5 seconds
- * once loading ends. Then it carries on until it comes round to the accent
- * colour again, so it never stops on a stranger's colour and never jumps.
+ * The white's reveal: a mask three times the wordmark's width, opaque on its
+ * left third, clear on its right third, with a soft edge between. Moved from
+ * its right end to its left, the edge crosses the letters from left to right.
+ */
+const WHITE_SWEEP_MASK = {
+  WebkitMaskImage:
+    "linear-gradient(to right, #000 33.333%, transparent 66.667%)",
+  maskImage: "linear-gradient(to right, #000 33.333%, transparent 66.667%)",
+  WebkitMaskSize: "300% 100%",
+  maskSize: "300% 100%",
+  WebkitMaskRepeat: "no-repeat",
+  maskRepeat: "no-repeat",
+} as const;
+
+/**
+ * The wordmark, white at rest. While anything is loading it cycles through
+ * the palette, and keeps cycling for a further 2.5 seconds once loading ends.
+ * Then it carries on until it comes round to the accent colour again, so it
+ * never stops on a stranger's colour and never jumps, holds that colour for a
+ * second, and fades to white: that frame's own letters in white, over it, so
+ * the shape never changes.
  */
 export function NavbarWordmark({
   className = "",
@@ -113,6 +147,12 @@ export function NavbarWordmark({
 
   // Null while resting on the accent colour.
   const [cycleIndex, setCycleIndex] = useState<number | null>(null);
+  // White over the accent: from the start, and a second after each cycle.
+  const [isWhite, setIsWhite] = useState(true);
+  // The white has finished fading in, so the colour under it can go: its
+  // soft edges would otherwise tint the white's.
+  const [isWhiteCovering, setIsWhiteCovering] = useState(true);
+  const whiteTimerRef = useRef<number | null>(null);
   const timerRef = useRef<number | null>(null);
   const shownRef = useRef(accentIndex);
   const latestRef = useRef({ accentIndex, isLoading, reduceMotion });
@@ -129,12 +169,18 @@ export function NavbarWordmark({
     if (!isLoading || reduceMotion || timerRef.current !== null) return;
 
     shownRef.current = latestRef.current.accentIndex;
+    if (whiteTimerRef.current !== null) {
+      window.clearTimeout(whiteTimerRef.current);
+      whiteTimerRef.current = null;
+    }
+    setIsWhite(false);
+    setIsWhiteCovering(false);
     timerRef.current = window.setInterval(() => {
       const latest = latestRef.current;
       const loadEndedAt = loadEndedAtRef.current;
       const inTail =
         loadEndedAt !== null &&
-        Date.now() - loadEndedAt < WORDMARK_LOADING_TAIL_MS;
+        Date.now() - loadEndedAt < tailMs();
       const settled =
         !latest.isLoading && !inTail && shownRef.current === latest.accentIndex;
 
@@ -142,17 +188,28 @@ export function NavbarWordmark({
         window.clearInterval(timerRef.current ?? undefined);
         timerRef.current = null;
         setCycleIndex(null);
+        whiteTimerRef.current = window.setTimeout(() => {
+          whiteTimerRef.current = null;
+          setIsWhite(true);
+        }, HERO_MOTION.logoHoldS * 1000);
         return;
       }
 
       shownRef.current = (shownRef.current + 1) % FRAMES.length;
       setCycleIndex(shownRef.current);
-    }, WORDMARK_FRAME_MS);
+    }, frameMs());
   }, [isLoading, reduceMotion]);
 
+  // Cleared and forgotten, so a remount (as React's development mode does
+  // at once) can start a cycle again instead of taking the old timer for a
+  // running one.
   useEffect(
     () => () => {
       if (timerRef.current !== null) window.clearInterval(timerRef.current);
+      if (whiteTimerRef.current !== null)
+        window.clearTimeout(whiteTimerRef.current);
+      timerRef.current = null;
+      whiteTimerRef.current = null;
     },
     [],
   );
@@ -160,13 +217,16 @@ export function NavbarWordmark({
   const shownIndex = cycleIndex ?? accentIndex;
   const backdropLuminances = useBackdropUnder(rootRef, overArtwork);
   const shadowStrength = backdropLuminances
-    ? wordmarkShadowStrength(FRAMES[shownIndex].luminance, backdropLuminances)
+    ? wordmarkShadowStrength(
+        isWhite ? 1 : FRAMES[shownIndex].luminance,
+        backdropLuminances,
+      )
     : 1;
 
   return (
     <span
       ref={rootRef}
-      data-wordmark-accent={FRAMES[shownIndex].accent}
+      data-wordmark-accent={isWhite ? "White" : FRAMES[shownIndex].accent}
       data-shadow-strength={shadowStrength.toFixed(2)}
       className={`relative block aspect-[430/176] ${className}`}
     >
@@ -202,9 +262,39 @@ export function NavbarWordmark({
           draggable={false}
           decoding="async"
           className="pointer-events-none absolute inset-0 h-full w-full max-w-none"
-          style={{ opacity: index === shownIndex ? 1 : 0 }}
+          style={{
+            opacity: index === shownIndex && !isWhiteCovering ? 1 : 0,
+          }}
         />
       ))}
+      {/* Each frame's white over it: the shown one sweeps in from the left
+          once a cycle has landed, a soft edge crossing the letters, and is
+          gone at once when the next begins. */}
+      {FRAMES.map((frame, index) => {
+        const isOn = isWhite && index === shownIndex;
+        const sweep = isOn ? `${HERO_MOTION.logoFadeS * 1000}ms ease-out` : "0ms";
+        return (
+          <img
+            key={`${frame.accent} white`}
+            src={frame.white}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+            decoding="async"
+            className="pointer-events-none absolute inset-0 h-full w-full max-w-none"
+            style={{
+              ...WHITE_SWEEP_MASK,
+              opacity: index === shownIndex ? 1 : 0,
+              WebkitMaskPosition: isOn ? "0% 0" : "100% 0",
+              maskPosition: isOn ? "0% 0" : "100% 0",
+              transition: `-webkit-mask-position ${sweep}, mask-position ${sweep}`,
+            }}
+            onTransitionEnd={() => {
+              if (isOn) setIsWhiteCovering(true);
+            }}
+          />
+        );
+      })}
     </span>
   );
 }

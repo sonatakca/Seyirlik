@@ -107,6 +107,8 @@ export interface ProcessingMovie extends ProcessingTitle {
 }
 
 export interface ProcessingEpisode extends ProcessingTitle {
+  /** The episode's name per interface language, where TMDB gives one. */
+  localizedTitles?: Record<string, string>;
   seasonNumber: number;
   episodeNumber: number | null;
   /** `S01E01`, or `S01` when the episode carries no number. */
@@ -141,6 +143,8 @@ export interface ProcessingSeries {
   title: string;
   sortTitle: string;
   productionYear: number | null;
+  /** Its other names (original, other languages, added), for the search box. */
+  searchNames: string[];
   seasonCount: number;
   episodeCount: number;
   seasons: ProcessingSeason[];
@@ -555,6 +559,7 @@ export function projectCatalogue(
       title: string;
       sortTitle: string;
       productionYear: number | null;
+      searchNames: string[];
       seasons: Map<
         string,
         {
@@ -590,6 +595,7 @@ export function projectCatalogue(
         title: row.seriesTitle ?? row.title,
         sortTitle: row.seriesSortTitle ?? row.seriesTitle ?? row.title,
         productionYear: row.seriesYear,
+        searchNames: row.seriesSearchNames ?? [],
         seasons: new Map(),
       };
       seriesById.set(row.seriesId, series);
@@ -609,6 +615,9 @@ export function projectCatalogue(
 
     season.episodes.push({
       ...title,
+      ...(row.localizedTitles && Object.keys(row.localizedTitles).length > 0
+        ? { localizedTitles: row.localizedTitles }
+        : {}),
       seasonNumber,
       episodeNumber: row.indexNumber,
       code: episodeCode(seasonNumber, row.indexNumber),
@@ -640,6 +649,7 @@ export function projectCatalogue(
         title: entry.title,
         sortTitle: entry.sortTitle,
         productionYear: entry.productionYear,
+        searchNames: entry.searchNames,
         seasonCount: seasons.length,
         episodeCount: seasons.reduce(
           (total, season) => total + season.episodes.length,

@@ -7,14 +7,26 @@ import { JOB_TYPES } from "./jobHandlers";
 import { SUBTITLE_ANALYSIS_JOB_TYPE } from "../subtitles/subtitleAnalysis";
 import {
   ANALYSIS_LANE_JOB_TYPES,
+  DEFAULT_MEDIA_CONCURRENCY,
   HEAVY_JOB_TYPES,
   LONG_JOB_TYPES,
+  MACHINE_STICKY_JOB_TYPES,
+  ownsDownloads,
   ownsLibrary,
   ownsProcessing,
+  parseMediaConcurrency,
+  parseWorkerCapabilities,
   parseWorkerRole,
+  perMachineDedupeKey,
   workerLanes,
 } from "./workerRole";
 import type { WorkerLane } from "./worker";
+import {
+  DEFAULT_JOB_PRIORITY,
+  QUICK_JOB_PRIORITY,
+  QUICK_JOB_TYPES,
+  defaultJobPriority,
+} from "./quickJobs";
 
 /** Which lane of these would claim a job of this type, if any. */
 function claimingLane(lanes: WorkerLane[], jobType: string): string | null {
@@ -105,9 +117,34 @@ describe("worker roles", () => {
       "media",
       "trickplay",
       "library",
+      "quick",
     ]);
     expect(claimingLane(all, IMPORT_JOB_TYPES.run)).toBe("library");
     expect(claimingLane(all, SUBTITLE_JOB_TYPES.run)).toBeNull();
+  });
+
+  it("runs a few titles at once in the media lane, and only there", () => {
+    for (const role of ["heavy", "all"] as const) {
+      const lanes = workerLanes(role, []);
+      expect(lanes.find((lane) => lane.name === "media")?.concurrency).toBe(
+        DEFAULT_MEDIA_CONCURRENCY,
+      );
+      expect(lanes.find((lane) => lane.name === "trickplay")?.concurrency).toBe(
+        1,
+      );
+      expect(
+        workerLanes(role, [], { mediaConcurrency: 1 }).find(
+          (lane) => lane.name === "media",
+        )?.concurrency,
+      ).toBe(1);
+    }
+    expect(parseMediaConcurrency(undefined)).toBe(DEFAULT_MEDIA_CONCURRENCY);
+    expect(parseMediaConcurrency(" 2 ")).toBe(2);
+    for (const bad of ["0", "1.5", "nine", "9"]) {
+      expect(() => parseMediaConcurrency(bad)).toThrow(
+        /SEYIRLIK_MEDIA_CONCURRENCY/,
+      );
+    }
   });
 
   /*
@@ -158,6 +195,56 @@ describe("worker roles", () => {
     ).toBeNull();
   });
 
+  /*
+   * Three subtitle searches filled the library lane and a scan pressed from
+   * the dashboard waited minutes for a second of work. The quick slot claims
+   * only short work, so it is free whenever the library lane is not.
+   */
+  it("keeps one slot for short work wherever the library side runs", () => {
+    for (const role of ["light", "all"] as const) {
+      for (const bridge of [false, true]) {
+        const quick = workerLanes(role, [], { bridge }).filter(
+          (lane) => lane.name === "quick",
+        );
+        expect(quick).toEqual([
+          {
+            name: "quick",
+            jobTypes: [...QUICK_JOB_TYPES],
+            concurrency: 1,
+          },
+        ]);
+      }
+    }
+    expect(QUICK_JOB_TYPES).toEqual([
+      JOB_TYPES.libraryScan,
+      JOB_TYPES.metadataRefresh,
+      JOB_TYPES.libraryMaintenance,
+    ]);
+    // Never long work, never anything the heavy machine owns.
+    for (const type of QUICK_JOB_TYPES) {
+      expect(HEAVY_JOB_TYPES).not.toContain(type);
+      expect(LONG_JOB_TYPES).not.toContain(type);
+    }
+    expect(workerLanes("heavy", []).some((lane) => lane.name === "quick")).toBe(
+      false,
+    );
+    // A disabled type stays disabled in the quick slot as well.
+    expect(
+      workerLanes("light", [JOB_TYPES.metadataRefresh]).find(
+        (lane) => lane.name === "quick",
+      )?.jobTypes,
+    ).toEqual([JOB_TYPES.libraryScan, JOB_TYPES.libraryMaintenance]);
+  });
+
+  it("puts short work just ahead of the default and behind the all-in-one pass", () => {
+    expect(defaultJobPriority(JOB_TYPES.libraryScan)).toBe(QUICK_JOB_PRIORITY);
+    expect(defaultJobPriority(SUBTITLE_JOB_TYPES.run)).toBe(
+      DEFAULT_JOB_PRIORITY,
+    );
+    expect(QUICK_JOB_PRIORITY).toBeLessThan(DEFAULT_JOB_PRIORITY);
+    expect(QUICK_JOB_PRIORITY).toBeGreaterThan(90);
+  });
+
   it("leaves encode bookkeeping to the worker that runs the encoder", () => {
     expect(ownsProcessing(true, "light")).toBe(false);
     expect(ownsProcessing(true, "heavy")).toBe(true);
@@ -165,5 +252,122 @@ describe("worker roles", () => {
     expect(ownsProcessing(false, "all")).toBe(false);
     expect(ownsLibrary(true, "heavy")).toBe(false);
     expect(ownsLibrary(true, "light")).toBe(true);
+  });
+});
+
+describe("worker capabilities", () => {
+  it("defaults to the role's set and refuses an unknown or empty one", () => {
+    expect(parseWorkerCapabilities(undefined, "light")).toEqual(["library"]);
+    expect(parseWorkerCapabilities("", "heavy")).toEqual([
+      "downloads",
+      "encode",
+      "trickplay",
+      "transcribe",
+    ]);
+    // Canonical order, whatever the spelling.
+    expect(parseWorkerCapabilities(" Encode , library", "light")).toEqual([
+      "library",
+      "encode",
+    ]);
+    expect(() => parseWorkerCapabilities("encode,gpu", "all")).toThrow(
+      /unknown capability "gpu"/,
+    );
+    expect(() => parseWorkerCapabilities(" , ", "all")).toThrow(
+      /names no capability/,
+    );
+  });
+
+  it("runs exactly the role's lanes when a set is a role", () => {
+    expect(workerLanes(parseWorkerCapabilities("library", "all"), [])).toEqual(
+      workerLanes("light", []),
+    );
+    expect(
+      workerLanes(
+        parseWorkerCapabilities("downloads,encode,trickplay,transcribe", "all"),
+        [],
+      ),
+    ).toEqual(workerLanes("heavy", []));
+    expect(
+      workerLanes(
+        parseWorkerCapabilities(
+          "library,downloads,encode,trickplay,transcribe",
+          "light",
+        ),
+        [],
+      ),
+    ).toEqual(workerLanes("all", []));
+  });
+
+  it("gives the always-on server everything but transcription", () => {
+    const server = workerLanes(
+      parseWorkerCapabilities("library,downloads,encode,trickplay", "light"),
+      [],
+    );
+    expect(claimingLane(server, JOB_TYPES.mediaProcess)).toBe("media");
+    expect(claimingLane(server, JOB_TYPES.trickplayGenerate)).toBe("trickplay");
+    expect(claimingLane(server, ACQUISITION_JOB_TYPES.submit)).toBe("library");
+    expect(claimingLane(server, IMPORT_JOB_TYPES.run)).toBe("library");
+    expect(claimingLane(server, IMPORT_JOB_TYPES.process)).toBe("library");
+    expect(claimingLane(server, GARBAGE_JOB_TYPES.collect)).toBe("library");
+    expect(claimingLane(server, JOB_TYPES.libraryScan)).toBe("library");
+    expect(claimingLane(server, SUBTITLE_ANALYSIS_JOB_TYPE)).toBeNull();
+    expect(server.some((lane) => lane.name === "quick")).toBe(true);
+  });
+
+  it("gives a silent encoder no downloads and none of the library", () => {
+    const mac = workerLanes(
+      parseWorkerCapabilities("encode,trickplay,transcribe", "light"),
+      [],
+    );
+    expect(claimingLane(mac, JOB_TYPES.mediaProcess)).toBe("media");
+    expect(claimingLane(mac, SUBTITLE_ANALYSIS_JOB_TYPE)).toBe("analysis");
+    expect(claimingLane(mac, IMPORT_JOB_TYPES.process)).toBe("downloads");
+    expect(claimingLane(mac, GARBAGE_JOB_TYPES.collect)).toBe("downloads");
+    for (const type of [
+      ...Object.values(ACQUISITION_JOB_TYPES),
+      IMPORT_JOB_TYPES.run,
+      IMPORT_JOB_TYPES.handoff,
+      JOB_TYPES.libraryScan,
+      "some.type-added-later",
+    ]) {
+      expect(claimingLane(mac, type)).toBeNull();
+    }
+  });
+
+  it("claims nothing it has no capability for, for every known type", () => {
+    for (const capability of [
+      "library",
+      "downloads",
+      "encode",
+      "trickplay",
+      "transcribe",
+    ] as const) {
+      const lanes = workerLanes([capability], []);
+      for (const type of EVERY_TYPE) {
+        const lane = claimingLane(lanes, type);
+        if (lane === null) continue;
+        if (capability === "library") {
+          expect(HEAVY_JOB_TYPES).not.toContain(type);
+        } else {
+          expect(HEAVY_JOB_TYPES).toContain(type);
+        }
+      }
+    }
+  });
+
+  it("answers ownership from capabilities as it did from roles", () => {
+    expect(ownsProcessing(true, ["library", "encode"])).toBe(true);
+    expect(ownsProcessing(true, ["downloads"])).toBe(false);
+    expect(ownsDownloads(true, ["downloads"])).toBe(true);
+    expect(ownsDownloads(true, "light")).toBe(false);
+    expect(ownsDownloads(true, "heavy")).toBe(true);
+    expect(ownsLibrary(true, ["encode"])).toBe(false);
+  });
+
+  it("pins encodes to their machine and keys housekeeping per machine", () => {
+    expect(MACHINE_STICKY_JOB_TYPES).toEqual([JOB_TYPES.mediaProcess]);
+    expect(perMachineDedupeKey(GARBAGE_JOB_TYPES.collect, "MSI")).toBe(
+      "storage.collect@MSI",
+    );
   });
 });

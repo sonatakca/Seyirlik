@@ -3,6 +3,7 @@ import { sendData } from "../api/envelope";
 import type { RouteDefinition } from "../api/router";
 import { asObjectBody, requireUuid } from "../api/validation";
 import { headerValue, readBinaryBody } from "../api/http";
+import type { ImageFocus } from "../catalogue/itemDto";
 import type { ImageRepository } from "../images/imageRepository";
 import type { ImageStorage } from "../images/imageStorage";
 import type { JobQueue } from "../tasks/jobQueue";
@@ -229,6 +230,94 @@ function parseLogoLayout(value: unknown): LogoLayout | null {
     y: requireFraction(layout.y, "layout.y", 0),
     width: requireFraction(layout.width, "layout.width", MIN_LOGO_WIDTH),
     shadow: requireFraction(layout.shadow, "layout.shadow", 0, MAX_LOGO_SHADOW),
+  };
+}
+
+/** How many names a title can carry for search, and how long each may be. */
+export const MAX_SEARCH_ALIASES = 20;
+export const MAX_SEARCH_ALIAS_LENGTH = 200;
+
+/**
+ * The names an administrator wants a title found by, tidied: spaces
+ * collapsed, blanks dropped, and a name repeated in another case kept once in
+ * the spelling it was first given.
+ */
+export function parseSearchAliases(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    throw new OwnApiError(
+      "VALIDATION_FAILED",
+      "names must be an array of strings.",
+      422,
+    );
+  }
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of value) {
+    if (typeof entry !== "string") {
+      throw new OwnApiError(
+        "VALIDATION_FAILED",
+        "names must be an array of strings.",
+        422,
+      );
+    }
+    const name = entry.normalize("NFC").replace(/\s+/g, " ").trim();
+    if (!name) continue;
+    if (name.length > MAX_SEARCH_ALIAS_LENGTH) {
+      throw new OwnApiError(
+        "VALIDATION_FAILED",
+        `A name may be at most ${MAX_SEARCH_ALIAS_LENGTH} characters.`,
+        422,
+      );
+    }
+    // Folded as search folds it: "PIRATES" and "pirates", "İntikamı" and
+    // "intikami" are one name. Turkish-locale lowercasing would turn "I" into
+    // a dotless "ı" and keep both.
+    const key = name
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/ı/g, "i");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(name);
+  }
+  if (names.length > MAX_SEARCH_ALIASES) {
+    throw new OwnApiError(
+      "VALIDATION_FAILED",
+      `A title may have at most ${MAX_SEARCH_ALIASES} names.`,
+      422,
+    );
+  }
+  return names;
+}
+
+/**
+ * The point of a backdrop a crop keeps in view, or null to return to the
+ * picture's centre. As with a logo layout, null is a value and not an
+ * omission.
+ */
+function parseFocus(value: unknown): ImageFocus | null {
+  if (value === null) return null;
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new OwnApiError(
+      "VALIDATION_FAILED",
+      "focus must be an object or null.",
+      422,
+    );
+  }
+  const focus = value as Record<string, unknown>;
+  for (const key of Object.keys(focus)) {
+    if (key !== "x" && key !== "y") {
+      throw new OwnApiError(
+        "VALIDATION_FAILED",
+        `focus has an unknown field: ${key}.`,
+        422,
+      );
+    }
+  }
+  return {
+    x: requireFraction(focus.x, "focus.x", 0),
+    y: requireFraction(focus.y, "focus.y", 0),
   };
 }
 
@@ -578,6 +667,62 @@ export function createArtworkRoutes({
         onLogoLayoutChanged?.(itemId);
 
         sendData(context.response, context.requestId, { layout });
+      },
+    },
+
+    {
+      /**
+       * The names, besides the provider's, that search finds this title by:
+       * the whole list, so removing one is saving the list without it.
+       *
+       * Like the logo layout this is not a provider choice and needs no TMDB
+       * match; a book can carry names as well as a film.
+       */
+      method: "PUT",
+      path: "/admin/items/:itemId/search-names",
+      access: "admin",
+      handle: async (context) => {
+        const itemId = requireUuid(context.params.itemId, "itemId");
+
+        const body = asObjectBody(await context.readJson(32_768), ["names"]);
+        const names = parseSearchAliases(body.names);
+
+        if (!(await metadata.setSearchAliases(itemId, names))) {
+          throw itemNotFound();
+        }
+
+        sendData(context.response, context.requestId, { names });
+      },
+    },
+
+    {
+      /**
+       * Which part of this title's backdrop the heroes keep in view when they
+       * crop it to their own shape.
+       *
+       * Stored on the backdrop itself, so it applies to the picture it was
+       * chosen on and is cleared when the backdrop is replaced. Like the logo
+       * layout it is not a provider choice and needs no TMDB match.
+       */
+      method: "PUT",
+      path: "/admin/items/:itemId/backdrop-focus",
+      access: "admin",
+      handle: async (context) => {
+        const itemId = requireUuid(context.params.itemId, "itemId");
+
+        const body = asObjectBody(await context.readJson(1_024), ["focus"]);
+        const focus = parseFocus(body.focus ?? null);
+
+        await requireTarget(itemId);
+        if (!(await images.setFocus(itemId, "backdrop", 0, focus))) {
+          throw new OwnApiError(
+            "NOT_FOUND",
+            "This title has no backdrop to adjust.",
+            404,
+          );
+        }
+
+        sendData(context.response, context.requestId, { focus });
       },
     },
 

@@ -75,6 +75,7 @@ function fakeMetadata(): MetadataRepository {
     markFailed: async () => undefined,
     lockFields: async () => undefined,
     setLogoLayout: async () => true,
+    setSearchAliases: async () => true,
   };
 }
 
@@ -90,6 +91,7 @@ function fakeImages(overrides: Partial<ImageRepository> = {}): ImageRepository {
     clear: async () => true,
     listLockedTypes: async () => [],
     deleteForItem: async () => undefined,
+    setFocus: async () => true,
     ...overrides,
   };
 }
@@ -751,5 +753,159 @@ describe("artwork routes", () => {
       `/ownAPI/v1/admin/items/${MOVIE}/metadata/preview?language=tr-TR%2Cen`,
     );
     expect((result.error as OwnApiError).statusCode).toBe(422);
+  });
+});
+
+describe("search names", () => {
+  it("saves a title's names tidied, without needing a TMDB match", async () => {
+    // A release title the provider does not list is exactly what this is for,
+    // so it cannot depend on the provider; a book can carry names too.
+    const setSearchAliases = vi.fn(async () => true);
+    const router = buildRouterWith({ setSearchAliases });
+
+    const result = await call(
+      router,
+      "PUT",
+      `/ownAPI/v1/admin/items/${BOOK}/search-names`,
+      {
+        names: [
+          "  Pirates of the Caribbean:   Salazar's Revenge ",
+          "",
+          "PIRATES OF THE CARIBBEAN: SALAZAR'S REVENGE",
+          "Karayip Korsanları 5",
+        ],
+      },
+    );
+
+    const names = [
+      "Pirates of the Caribbean: Salazar's Revenge",
+      "Karayip Korsanları 5",
+    ];
+    expect(setSearchAliases).toHaveBeenCalledWith(BOOK, names);
+    expect(result.json?.data).toEqual({ names });
+  });
+
+  it("clears every name with an empty list", async () => {
+    const setSearchAliases = vi.fn(async () => true);
+    const router = buildRouterWith({ setSearchAliases });
+
+    await call(router, "PUT", `/ownAPI/v1/admin/items/${MOVIE}/search-names`, {
+      names: [],
+    });
+
+    expect(setSearchAliases).toHaveBeenCalledWith(MOVIE, []);
+  });
+
+  it("rejects names that are not a list of short strings", async () => {
+    const router = buildRouter();
+
+    for (const body of [
+      { names: "Salazar's Revenge" },
+      { names: [42] },
+      { names: ["x".repeat(201)] },
+      { names: Array.from({ length: 21 }, (_, index) => `Name ${index}`) },
+      { names: [], extra: true },
+      {},
+    ]) {
+      const result = await call(
+        router,
+        "PUT",
+        `/ownAPI/v1/admin/items/${MOVIE}/search-names`,
+        body,
+      );
+      expect((result.error as OwnApiError).statusCode).toBe(422);
+    }
+  });
+
+  it("reports an unknown item rather than silently saving nothing", async () => {
+    const router = buildRouterWith({ setSearchAliases: async () => false });
+
+    const result = await call(
+      router,
+      "PUT",
+      `/ownAPI/v1/admin/items/${MOVIE}/search-names`,
+      { names: ["Salazar's Revenge"] },
+    );
+
+    expect((result.error as OwnApiError).code).toBe("ITEM_NOT_FOUND");
+  });
+});
+
+describe("backdrop focus", () => {
+  it("stores the point on the title's backdrop", async () => {
+    const setFocus = vi.fn(async () => true);
+    const router = buildRouter({ images: fakeImages({ setFocus }) });
+
+    const result = await call(
+      router,
+      "PUT",
+      `/ownAPI/v1/admin/items/${MOVIE}/backdrop-focus`,
+      { focus: { x: 0.8, y: 0.3 } },
+    );
+
+    expect(setFocus).toHaveBeenCalledWith(MOVIE, "backdrop", 0, {
+      x: 0.8,
+      y: 0.3,
+    });
+    expect(result.json?.data).toMatchObject({ focus: { x: 0.8, y: 0.3 } });
+  });
+
+  it("returns the backdrop to its centre with an explicit null", async () => {
+    const setFocus = vi.fn(async () => true);
+    const router = buildRouter({ images: fakeImages({ setFocus }) });
+
+    await call(
+      router,
+      "PUT",
+      `/ownAPI/v1/admin/items/${MOVIE}/backdrop-focus`,
+      { focus: null },
+    );
+
+    expect(setFocus).toHaveBeenCalledWith(MOVIE, "backdrop", 0, null);
+  });
+
+  it("rejects a point outside the picture", async () => {
+    const setFocus = vi.fn(async () => true);
+    const router = buildRouter({ images: fakeImages({ setFocus }) });
+
+    for (const focus of [
+      { x: -0.1, y: 0.5 },
+      { x: 0.5, y: 1.2 },
+      { x: "0.5", y: 0.5 },
+      { x: 0.5 },
+      { x: 0.5, y: 0.5, zoom: 2 },
+      [0.5, 0.5],
+    ]) {
+      const result = await call(
+        router,
+        "PUT",
+        `/ownAPI/v1/admin/items/${MOVIE}/backdrop-focus`,
+        { focus },
+      );
+      expect((result.error as OwnApiError).statusCode).toBe(422);
+    }
+    expect(setFocus).not.toHaveBeenCalled();
+  });
+
+  it("says when there is no backdrop to adjust", async () => {
+    const router = buildRouter({
+      images: fakeImages({ setFocus: async () => false }),
+    });
+
+    const missingBackdrop = await call(
+      router,
+      "PUT",
+      `/ownAPI/v1/admin/items/${MOVIE}/backdrop-focus`,
+      { focus: { x: 0.5, y: 0.5 } },
+    );
+    expect((missingBackdrop.error as OwnApiError).statusCode).toBe(404);
+
+    const unknownItem = await call(
+      router,
+      "PUT",
+      `/ownAPI/v1/admin/items/dddddddd-9999-4999-8999-999999999999/backdrop-focus`,
+      { focus: { x: 0.5, y: 0.5 } },
+    );
+    expect((unknownItem.error as OwnApiError).statusCode).toBe(404);
   });
 });

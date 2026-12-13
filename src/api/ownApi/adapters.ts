@@ -144,6 +144,11 @@ export function toMediaItem(item: ItemDto): MediaItem {
       ? { MediaType: KIND_TO_MEDIA_TYPE[item.kind] as string }
       : {}),
     ...(item.originalTitle ? { OriginalTitle: item.originalTitle } : {}),
+    ...(item.localizedTitles ? { LocalizedTitles: item.localizedTitles } : {}),
+    ...(item.localizedOverviews
+      ? { LocalizedOverviews: item.localizedOverviews }
+      : {}),
+    ...(item.searchAliases ? { SearchAliases: item.searchAliases } : {}),
     ...(item.overview ? { Overview: item.overview } : {}),
     ...(item.tagline ? { Taglines: [item.tagline] } : {}),
     ...(item.productionYear === undefined
@@ -172,6 +177,9 @@ export function toMediaItem(item: ItemDto): MediaItem {
     Genres: item.genres,
     ProviderIds: item.providerIds,
     ...(item.logoLayout ? { LogoLayout: item.logoLayout } : {}),
+    ...(item.seriesLogoLayout
+      ? { SeriesLogoLayout: item.seriesLogoLayout }
+      : {}),
     ...(item.childCount === undefined ? {} : { ChildCount: item.childCount }),
     ...(item.recursiveItemCount === undefined
       ? {}
@@ -183,6 +191,9 @@ export function toMediaItem(item: ItemDto): MediaItem {
       ...(images.banner ? { Banner: images.banner.tag } : {}),
     },
     BackdropImageTags: images.backdrops.map((backdrop) => backdrop.tag),
+    ...(images.backdrops[0]?.focus
+      ? { BackdropFocus: images.backdrops[0].focus }
+      : {}),
     // Inherited artwork lets an episode card fall back to its series poster
     // without the component knowing where it came from.
     ...(images.parentCover
@@ -202,10 +213,47 @@ export function toMediaItem(item: ItemDto): MediaItem {
           ParentBackdropImageTags: images.parentBackdrops.map(
             (backdrop) => backdrop.tag,
           ),
+          ...(images.parentBackdrops[0]?.focus
+            ? { ParentBackdropFocus: images.parentBackdrops[0].focus }
+            : {}),
         }
       : {}),
     ...(item.userState ? { UserData: toUserData(item.userState) } : {}),
+    ...(item.playAs
+      ? {
+          PlayAs: {
+            MediaFileId: item.playAs.mediaFileId,
+            ...secondsOf("StartSeconds", item.playAs.startMs),
+            ...secondsOf("EndSeconds", item.playAs.endMs),
+          },
+        }
+      : {}),
+    ...(item.fileParts
+      ? {
+          FileParts: item.fileParts.map((part) => ({
+            Id: part.itemId,
+            Name: part.title,
+            ...(part.indexNumber === undefined
+              ? {}
+              : { IndexNumber: part.indexNumber }),
+            ...(part.parentIndexNumber === undefined
+              ? {}
+              : { ParentIndexNumber: part.parentIndexNumber }),
+            ...secondsOf("StartSeconds", part.startMs),
+            ...secondsOf("EndSeconds", part.endMs),
+          })),
+        }
+      : {}),
   };
+}
+
+function secondsOf<K extends string>(
+  key: K,
+  ms: number | undefined,
+): Partial<Record<K, number>> {
+  return ms === undefined
+    ? {}
+    : ({ [key]: ms / 1_000 } as Partial<Record<K, number>>);
 }
 
 export function toMediaItems(items: ItemDto[]): MediaItem[] {

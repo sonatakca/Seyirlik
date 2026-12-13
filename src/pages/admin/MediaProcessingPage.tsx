@@ -28,6 +28,7 @@ import {
 } from "../../lib/mediaApi";
 import type { MediaItem, MediaLibrary } from "../../lib/types";
 import { getDisplayTitle } from "../../lib/format";
+import { matchesSearchText, titleSearchNames } from "../../lib/searchModel";
 import {
   cancelProcessingJob,
   deleteProcessingJob,
@@ -108,6 +109,7 @@ import {
 import {
   applyQueueOverride,
   canReorder,
+  completeQueueOrder,
   moveItem,
   partitionProcessingJobs,
   PROCESSING_OUTCOME_TABS,
@@ -129,6 +131,14 @@ import {
   filterSeries,
   jobLabel,
 } from "./processingSeriesModel";
+import {
+  PROCESSING_STATUS_FILTERS,
+  countStatuses,
+  filterByStatus,
+  filterSeriesByStatus,
+  seriesEpisodes,
+  type ProcessingStatusFilter,
+} from "./processingStatusFilter";
 
 const CARD = "rounded-2xl border border-white/10 bg-white/[0.03] p-4 sm:p-5";
 const LABEL =
@@ -170,6 +180,14 @@ const BUTTON =
  * never appeared to run at all.
  */
 const PROCESSING_REFRESH_MS = 1_000;
+
+/**
+ * How many more rows each "Show more" adds. Both lists grow in place rather
+ * than paging: the queue is one order, so a drag or a move to the top always
+ * acts on all of it, shown or not; history is fetched as far as it is shown.
+ */
+const QUEUE_STEP = 50;
+const HISTORY_STEP = 25;
 
 /** The page's own translator, so a helper cannot be handed an unknown key. */
 type Translate = ReturnType<typeof useLanguage>["t"];
@@ -804,8 +822,19 @@ function PlanningPanel({
       key: "timeline",
       state: progress.step === "timeline" ? "running" : "complete",
     },
-    ...(progress.step === "rates"
-      ? [{ key: "rates", state: "running" as const }]
+    ...(progress.step === "rates" || (progress.step === "encoder" && rates)
+      ? [
+          {
+            key: "rates",
+            state:
+              progress.step === "rates"
+                ? ("running" as const)
+                : ("complete" as const),
+          },
+        ]
+      : []),
+    ...(progress.step === "encoder"
+      ? [{ key: "encoder", state: "running" as const }]
       : []),
   ];
   return (
@@ -818,9 +847,11 @@ function PlanningPanel({
               ? formatTemplate(t("processing.planning.timeline"), {
                   count: String(progress.boundaryCount),
                 })
-              : rates?.reused
-                ? t("processing.planning.ratesReused")
-                : t("processing.planning.rates")}
+              : step.key === "encoder"
+                ? t("processing.planning.encoder")
+                : rates?.reused
+                  ? t("processing.planning.ratesReused")
+                  : t("processing.planning.rates")}
           </span>
         </div>
       ))}
@@ -849,10 +880,43 @@ function PlanningPanel({
 }
 
 /**
+ * The running track's line: how far into the source, and what is left once at
+ * least 2% has been read — before that the rate is mostly FFmpeg opening the
+ * file, and the estimate would swing by hours.
+ */
+function subtitleRunningLabel(
+  fraction: number | undefined,
+  elapsedSeconds: number,
+  etaSeconds: number | undefined,
+  t: Translate,
+): string {
+  const elapsed = formatDuration(elapsedSeconds);
+  if (fraction === undefined || fraction <= 0) {
+    return formatTemplate(t("processing.subtitles.running"), { elapsed });
+  }
+  const percent = String(Math.min(99, Math.floor(fraction * 100)));
+  /*
+   * What is left comes from the worker's recent read rate, never from the
+   * average since the read began: a read that started on the Drive cache and
+   * went on over the network said "2 minutes left" for over an hour.
+   */
+  if (fraction < 0.02 || etaSeconds === undefined) {
+    return formatTemplate(t("processing.subtitles.reading"), {
+      percent,
+      elapsed,
+    });
+  }
+  return formatTemplate(t("processing.subtitles.readingRemaining"), {
+    percent,
+    remaining: formatDuration(etaSeconds),
+  });
+}
+
+/**
  * Subtitles, track by track.
  *
- * Each track is its own FFmpeg run and reports nothing until it finishes, so
- * the list is the progress: done, running for how long, still to come.
+ * Each track is its own FFmpeg run. The running one says how far it has read
+ * through the source and, once that is enough to go on, how long is left.
  */
 function SubtitlePanel({
   progress,
@@ -910,16 +974,15 @@ function SubtitlePanel({
             <span className="ml-auto tabular-nums text-white/45">
               {track.state === "running" &&
               progress.currentStartedAtMs !== undefined
-                ? formatTemplate(t("processing.subtitles.running"), {
-                    elapsed: formatDuration(
-                      Math.max(
-                        0,
-                        Math.round(
-                          (nowMs - progress.currentStartedAtMs) / 1000,
-                        ),
-                      ),
+                ? subtitleRunningLabel(
+                    track.fraction,
+                    Math.max(
+                      0,
+                      Math.round((nowMs - progress.currentStartedAtMs) / 1000),
                     ),
-                  })
+                    progress.etaSeconds,
+                    t,
+                  )
                 : track.state === "skipped"
                   ? t("processing.subtitles.skipped")
                   : track.bytes
@@ -1468,6 +1531,15 @@ export function MediaProcessingPage() {
    * happened" — and only the first of them can be reordered.
    */
   const [outcomeTab, setOutcomeTab] = useState<ProcessingOutcomeTab>("active");
+  /** How many queue rows are drawn. Every job is still in the order. */
+  const [queueShown, setQueueShown] = useState(QUEUE_STEP);
+  /** How many concluded jobs are fetched and drawn, newest first. */
+  const [historyShown, setHistoryShown] = useState(HISTORY_STEP);
+  /*
+   * Read by the poll through a ref so showing more does not rebuild the poll's
+   * timer; the change itself asks for a refresh below.
+   */
+  const historyShownRef = useRef(historyShown);
   /**
    * The order the operator has just dragged the queue into.
    *
@@ -1522,6 +1594,12 @@ export function MediaProcessingPage() {
     () => new Set(),
   );
   const [seriesSearchTerm, setSeriesSearchTerm] = useState("");
+  /*
+   * One status chip for both kinds: "show me what is queued" is the same
+   * question whether the operator is looking at films or shows.
+   */
+  const [statusFilter, setStatusFilter] =
+    useState<ProcessingStatusFilter>("all");
   const [busySeriesId, setBusySeriesId] = useState<string | null>(null);
   const [busySeasonId, setBusySeasonId] = useState<string | null>(null);
   const [overview, setOverview] = useState<ProcessingOverview | null>(null);
@@ -1587,7 +1665,14 @@ export function MediaProcessingPage() {
     if (overviewRequestRef.current) return overviewRequestRef.current;
     const request = (async () => {
       try {
-        setOverview(await getProcessingOverview());
+        setOverview(
+          await getProcessingOverview({
+            history: {
+              offset: 0,
+              limit: historyShownRef.current,
+            },
+          }),
+        );
         setRefreshedAt(Date.now());
       } catch {
         notify({ tone: "error", title: t("common.somethingWentWrong") });
@@ -1620,6 +1705,20 @@ export function MediaProcessingPage() {
       window.removeEventListener("focus", refreshWhenVisible);
     };
   }, [refreshOverview]);
+
+  /*
+   * More history is fetched at once rather than on the next tick. A poll
+   * already in flight was asked for fewer rows, so it is let finish and a
+   * fresh one follows it.
+   */
+  useEffect(() => {
+    if (historyShownRef.current === historyShown) return;
+    historyShownRef.current = historyShown;
+    void (async () => {
+      await overviewRequestRef.current;
+      await refreshOverview();
+    })();
+  }, [historyShown, refreshOverview]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2163,18 +2262,46 @@ export function MediaProcessingPage() {
   const counts = overview?.counts;
   const hardware = overview?.hardware;
   const detail = openJob;
-  const filteredItems = useMemo(() => {
-    const query = searchTerm.trim().toLocaleLowerCase(language);
+  const searchedItems = useMemo(() => {
     return [...items]
       .sort((left, right) =>
         getDisplayTitle(left).localeCompare(getDisplayTitle(right), language),
       )
       .filter((item) =>
-        query
-          ? getDisplayTitle(item).toLocaleLowerCase(language).includes(query)
-          : true,
+        matchesSearchText(searchTerm, [
+          getDisplayTitle(item),
+          ...titleSearchNames(item),
+        ]),
       );
   }, [items, language, searchTerm]);
+  /*
+   * The overview's own view of each film, joined to the library cards by item
+   * id. Absent on a server that predates the catalogue view, in which case the
+   * chips are not offered for films at all.
+   */
+  const movieFacts = useMemo(
+    () =>
+      overview?.movies
+        ? new Map(overview.movies.map((movie) => [movie.itemId, movie]))
+        : null,
+    [overview],
+  );
+  /* Counted after the search, so each chip says what pressing it would show. */
+  const movieStatusCounts = useMemo(
+    () => countStatuses(searchedItems.map((item) => movieFacts?.get(item.Id))),
+    [movieFacts, searchedItems],
+  );
+  const filteredItems = useMemo(
+    () =>
+      movieFacts
+        ? filterByStatus(
+            searchedItems,
+            (item) => movieFacts.get(item.Id),
+            statusFilter,
+          )
+        : searchedItems,
+    [movieFacts, searchedItems, statusFilter],
+  );
   /*
    * The shows, narrowed by the search.
    *
@@ -2184,18 +2311,30 @@ export function MediaProcessingPage() {
    * touched here at all.
    */
   const allSeries = useMemo(() => overview?.series ?? [], [overview]);
+  const searchedSeries = useMemo(
+    () => filterSeries(allSeries, seriesSearchTerm),
+    [allSeries, seriesSearchTerm],
+  );
+  const seriesStatusCounts = useMemo(
+    () => countStatuses(seriesEpisodes(searchedSeries)),
+    [searchedSeries],
+  );
   const filteredSeries = useMemo(
-    () => filterSeries(allSeries, seriesSearchTerm, language),
-    [allSeries, seriesSearchTerm, language],
+    () => filterSeriesByStatus(searchedSeries, statusFilter),
+    [searchedSeries, statusFilter],
   );
   /*
    * A search opens what it found, without disturbing what the operator opened.
    * Clearing the search therefore returns the page to their own expansions
-   * rather than to a collapsed list.
+   * rather than to a collapsed list. A status chip narrows the tree the same
+   * way, so it opens what it found too.
    */
   const searchExpansion = useMemo(
-    () => autoExpandedIds(filteredSeries, seriesSearchTerm),
-    [filteredSeries, seriesSearchTerm],
+    () =>
+      statusFilter === "all"
+        ? autoExpandedIds(filteredSeries, seriesSearchTerm)
+        : autoExpandedIds(filteredSeries, statusFilter),
+    [filteredSeries, seriesSearchTerm, statusFilter],
   );
   const visibleExpandedSeriesIds = useMemo(
     () => new Set([...expandedSeriesIds, ...searchExpansion.seriesIds]),
@@ -2222,9 +2361,19 @@ export function MediaProcessingPage() {
       ),
     [activeJobs, dragFreeze, queueOverride],
   );
+  /*
+   * Every concluded job, not the ones on show: the count on the tab answers
+   * "how much history is there", and "Show more" needs the same figure.
+   */
+  const finishedTotal = counts
+    ? counts.succeeded + counts.failed + counts.cancelled
+    : finishedJobs.length;
   /** The rows that are genuinely still waiting, and so can be moved. */
   const movableQueue = useMemo(() => queue.filter(canReorder), [queue]);
   const visibleJobs = outcomeTab === "active" ? queue : finishedJobs;
+  const shownJobs =
+    outcomeTab === "active" ? queue.slice(0, queueShown) : finishedJobs;
+  const listTotal = outcomeTab === "active" ? queue.length : finishedTotal;
 
   /*
    * The optimistic order is dropped the moment it stops being useful: either
@@ -2286,9 +2435,17 @@ export function MediaProcessingPage() {
   const sortable = useQueueSortable({
     ids: movableIds,
     disabled: reorderBusy,
-    onDragStart: setDragFreeze,
+    /*
+     * A drag only measures the rows that are drawn. The rest of the line
+     * follows them in its current order, both in the order the list is held
+     * in and in the one the server is handed — otherwise the check below
+     * reads the undrawn jobs as the queue changing, and cancels the drag.
+     */
+    onDragStart: (orderedIds) =>
+      setDragFreeze(completeQueueOrder(orderedIds, movableIds)),
     onDragEnd: () => setDragFreeze(null),
-    onCommit: (orderedIds) => void commitQueueOrder(orderedIds),
+    onCommit: (orderedIds) =>
+      void commitQueueOrder(completeQueueOrder(orderedIds, movableIds)),
   });
 
   /*
@@ -2548,7 +2705,7 @@ export function MediaProcessingPage() {
                 }`}
               >
                 {t(`processing.tabs.${tab}`)}
-                {tab === "processes" && jobs.length > 0 ? (
+                {tab === "processes" && activeJobs.length > 0 ? (
                   <span
                     className={`rounded-full px-1.5 py-auto text-[0.6875rem] tabular-nums ${
                       selected
@@ -2556,7 +2713,7 @@ export function MediaProcessingPage() {
                         : "bg-white/10 text-white/55"
                     }`}
                   >
-                    {jobs.length}
+                    {activeJobs.length}
                   </span>
                 ) : null}
               </button>
@@ -2910,6 +3067,54 @@ export function MediaProcessingPage() {
               </label>
             </div>
 
+            {/*
+             * Status chips. Each count is what pressing it would show under the
+             * current search and content kind; a chip that would show nothing
+             * is dimmed rather than removed, so the row does not reflow as the
+             * queue drains.
+             */}
+            {contentKind === "series" || movieFacts ? (
+              <div
+                role="group"
+                aria-label={t("processing.status.label")}
+                className="scrollbar-none -mx-1 flex gap-2 overflow-x-auto px-1 py-0.5 sm:flex-wrap sm:overflow-visible"
+              >
+                {PROCESSING_STATUS_FILTERS.map((filter) => {
+                  const count = (
+                    contentKind === "series"
+                      ? seriesStatusCounts
+                      : movieStatusCounts
+                  )[filter];
+                  const selected = statusFilter === filter;
+                  return (
+                    <button
+                      key={filter}
+                      type="button"
+                      aria-pressed={selected}
+                      disabled={!selected && count === 0}
+                      onClick={() => setStatusFilter(filter)}
+                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 ring-1 ring-inset text-xs font-bold transition focus:outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] disabled:cursor-default disabled:opacity-35 ${
+                        selected
+                          ? "bg-[var(--accent-soft)] text-white ring-[var(--accent)]"
+                          : "bg-white/[0.03] text-white/60 ring-white/10 enabled:hover:bg-white/[0.06] enabled:hover:text-white/85 enabled:hover:ring-white/20"
+                      }`}
+                    >
+                      {t(`processing.status.${filter}`)}
+                      <span
+                        className={`rounded-full px-1.5 text-[0.6875rem] tabular-nums ${
+                          selected
+                            ? "bg-[var(--accent)] text-black"
+                            : "bg-white/[0.08] text-white/60"
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
             {contentKind === "series" ? (
               <div
                 id="processing-kind-panel-series"
@@ -2918,9 +3123,11 @@ export function MediaProcessingPage() {
               >
                 {filteredSeries.length === 0 ? (
                   <div className={`${CARD} text-center text-sm text-white/55`}>
-                    {seriesSearchTerm.trim()
-                      ? t("processing.tv.noSearchResults")
-                      : t("processing.tv.emptySeries")}
+                    {statusFilter !== "all" && searchedSeries.length > 0
+                      ? t("processing.status.empty")
+                      : seriesSearchTerm.trim()
+                        ? t("processing.tv.noSearchResults")
+                        : t("processing.tv.emptySeries")}
                   </div>
                 ) : (
                   <ProcessingSeriesTree
@@ -2956,6 +3163,7 @@ export function MediaProcessingPage() {
                     busySeriesId={busySeriesId}
                     busySeasonId={busySeasonId}
                     startingItemId={startingItemId}
+                    language={language}
                     t={(key) => t(key as never)}
                   />
                 )}
@@ -2985,9 +3193,11 @@ export function MediaProcessingPage() {
                 aria-labelledby="processing-kind-movies"
                 className={`${CARD} text-center text-sm text-white/55`}
               >
-                {searchTerm.trim()
-                  ? t("processing.noSearchResults")
-                  : t("processing.emptyTitles")}
+                {statusFilter !== "all" && searchedItems.length > 0
+                  ? t("processing.status.empty")
+                  : searchTerm.trim()
+                    ? t("processing.noSearchResults")
+                    : t("processing.emptyTitles")}
               </div>
             ) : (
               <ul
@@ -3377,9 +3587,7 @@ export function MediaProcessingPage() {
                 {PROCESSING_OUTCOME_TABS.map((outcome) => {
                   const selected = outcomeTab === outcome;
                   const count =
-                    outcome === "active"
-                      ? activeJobs.length
-                      : finishedJobs.length;
+                    outcome === "active" ? activeJobs.length : finishedTotal;
                   return (
                     <button
                       key={outcome}
@@ -3609,7 +3817,7 @@ export function MediaProcessingPage() {
                 aria-labelledby={`processing-outcome-${outcomeTab}`}
               >
                 <ul className="flex flex-col gap-2">
-                  {visibleJobs.map((job) => {
+                  {shownJobs.map((job) => {
                     const percent = progressPercent(job);
                     const jobLive =
                       live?.jobId === job.id ? live.snapshot : null;
@@ -4250,6 +4458,35 @@ export function MediaProcessingPage() {
                     );
                   })}
                 </ul>
+                {shownJobs.length < listTotal ? (
+                  <div className="mt-3 flex flex-col items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        outcomeTab === "active"
+                          ? setQueueShown((shown) => shown + QUEUE_STEP)
+                          : setHistoryShown((shown) => shown + HISTORY_STEP)
+                      }
+                      className="inline-flex h-9 items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] px-4 text-xs font-bold text-white/75 transition hover:bg-white/[0.08] hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                    >
+                      <ChevronsDown size={14} aria-hidden="true" />
+                      {formatTemplate(t("processing.more.show"), {
+                        count: String(
+                          Math.min(
+                            outcomeTab === "active" ? QUEUE_STEP : HISTORY_STEP,
+                            listTotal - shownJobs.length,
+                          ),
+                        ),
+                      })}
+                    </button>
+                    <span className="text-xs tabular-nums text-white/40">
+                      {formatTemplate(t("processing.more.range"), {
+                        shown: String(shownJobs.length),
+                        total: String(listTotal),
+                      })}
+                    </span>
+                  </div>
+                ) : null}
               </div>
             )}
           </section>

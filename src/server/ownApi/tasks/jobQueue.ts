@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabasePool } from "../database/databasePool";
+import { defaultJobPriority } from "./quickJobs";
 import {
   parseMaintenanceProgress,
   type MaintenanceProgress,
@@ -47,6 +48,11 @@ export interface JobRecord {
   runAfter: Date;
   startedAt: Date | null;
   finishedAt: Date | null;
+  /**
+   * The one machine allowed to claim this row, or null for any machine able
+   * to run its type. See migration 055 and `MACHINE_STICKY_JOB_TYPES`.
+   */
+  machine?: string | null;
 }
 
 export interface EnqueueOptions {
@@ -60,6 +66,11 @@ export interface EnqueueOptions {
    * so repeatedly pressing "scan library" cannot flood the worker.
    */
   dedupeKey?: string;
+  /**
+   * Only this machine may claim the row. For work about one machine's own
+   * disk or download client; everything else leaves it unset.
+   */
+  machine?: string;
 }
 
 /**
@@ -75,7 +86,30 @@ export interface ClaimFilter {
   jobTypes?: string[];
   /** Claim anything except these types. */
   excludeJobTypes?: string[];
+  /**
+   * The claiming machine. A row pinned to another machine is never taken;
+   * without a name only unpinned rows are.
+   */
+  machine?: string;
+  /**
+   * Types that become pinned to the claiming machine when it takes them, so
+   * a retry or a reclaimed lease comes back to the same machine.
+   */
+  stickyJobTypes?: readonly string[];
+  /**
+   * This machine's place in the pool; lower is preferred. With it, an
+   * unpinned job of a ranked type is left for a better machine that is on,
+   * accepting work and able to take it. See `workers` (migration 055).
+   */
+  rank?: number;
+  /** Ranked by machines that encode and have a media slot free. */
+  rankedEncodeJobTypes?: readonly string[];
+  /** Ranked by machines that download. */
+  rankedDownloadJobTypes?: readonly string[];
 }
+
+/** How long a machine's row may be silent before it no longer counts as on. */
+export const RANKED_MACHINE_FRESH_SECONDS = 60;
 
 export interface JobQueue {
   enqueue(options: EnqueueOptions): Promise<string>;
@@ -232,6 +266,20 @@ export interface JobQueue {
   ): Promise<string[]>;
   /** Returns leases that expired so a crashed worker's jobs are retried. */
   reclaimExpiredLeases(): Promise<number>;
+  /**
+   * Unpins queued jobs of these types from a machine, so any machine can
+   * take them: from `machine` alone when one is named (a person moving its
+   * work), otherwise from every machine silent for `absentForMs`.
+   *
+   * Only movable types belong here. An encode starts its epochs again
+   * elsewhere, which costs time and nothing else; an import's files are on
+   * one machine's disk and cannot follow it.
+   */
+  releaseMachinePins(options: {
+    jobTypes: readonly string[];
+    machine?: string;
+    absentForMs?: number;
+  }): Promise<Array<{ id: string; jobType: string; machine: string }>>;
 }
 
 interface RawJobRow {
@@ -252,12 +300,13 @@ interface RawJobRow {
   run_after: Date;
   started_at: Date | null;
   finished_at: Date | null;
+  machine: string | null;
 }
 
 const JOB_COLUMNS = `
   id, job_type, payload, status, attempts, max_attempts, progress,
   progress_message, progress_detail, safe_error, result, cancellation_requested,
-  priority, queued_at, run_after, started_at, finished_at
+  priority, queued_at, run_after, started_at, finished_at, machine
 `;
 
 function toRecord(row: RawJobRow): JobRecord {
@@ -279,6 +328,7 @@ function toRecord(row: RawJobRow): JobRecord {
     runAfter: row.run_after,
     startedAt: row.started_at,
     finishedAt: row.finished_at,
+    machine: row.machine ?? null,
   };
 }
 
@@ -372,16 +422,17 @@ export function createJobQueue(pool: DatabasePool): JobQueue {
     enqueue: async ({
       jobType,
       payload = {},
-      priority = 100,
+      priority = defaultJobPriority(jobType),
       maxAttempts = 3,
       runAfter,
       dedupeKey,
+      machine,
     }) => {
       assertJsonPayload(payload, jobType);
       const id = randomUUID();
       const result = await pool.query<{ id: string }>(
-        `INSERT INTO jobs (id, job_type, payload, priority, max_attempts, run_after, dedupe_key)
-         VALUES ($1, $2, $3, $4, $5, COALESCE($6, now()), $7)
+        `INSERT INTO jobs (id, job_type, payload, priority, max_attempts, run_after, dedupe_key, machine)
+         VALUES ($1, $2, $3, $4, $5, COALESCE($6, now()), $7, $8)
          ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL AND status IN ('queued', 'running')
          DO NOTHING
          RETURNING id`,
@@ -393,6 +444,7 @@ export function createJobQueue(pool: DatabasePool): JobQueue {
           maxAttempts,
           runAfter ?? null,
           dedupeKey ?? null,
+          machine?.trim() || null,
         ],
       );
 
@@ -428,12 +480,39 @@ export function createJobQueue(pool: DatabasePool): JobQueue {
            -- forward would show a retry as already half way through work it
            -- has not begun.
            progress_detail = NULL,
-           safe_error = NULL, result = NULL
+           safe_error = NULL, result = NULL,
+           -- A sticky type stays with the machine that took it; see
+           -- MACHINE_STICKY_JOB_TYPES. Anything already pinned keeps its pin.
+           machine = CASE
+             WHEN $5::text IS NOT NULL AND job_type = ANY($6::text[]) THEN $5::text
+             ELSE machine END
          WHERE id = (
            SELECT id FROM jobs
            WHERE status = 'queued' AND run_after <= now()
              AND ($3::text[] IS NULL OR job_type = ANY($3::text[]))
              AND ($4::text[] IS NULL OR job_type <> ALL($4::text[]))
+             AND (machine IS NULL OR machine = $5::text)
+             -- Placement: an unpinned ranked job waits for a better machine
+             -- that is on and could take it now. Pinned work is already this
+             -- machine's, and a machine with no rank defers to nobody.
+             AND (
+               $7::int IS NULL OR machine IS NOT NULL
+               OR NOT (job_type = ANY($8::text[]) OR job_type = ANY($9::text[]))
+               OR NOT EXISTS (
+                 SELECT 1 FROM workers w
+                  WHERE w.name <> $5::text
+                    AND w.accepting
+                    AND w.last_seen_at > now() - make_interval(secs => $10)
+                    AND w.rank < $7::int
+                    AND (
+                      (jobs.job_type = ANY($8::text[])
+                        AND 'encode' = ANY(w.capabilities)
+                        AND COALESCE(w.media_slots_free, 0) > 0)
+                      OR (jobs.job_type = ANY($9::text[])
+                        AND 'downloads' = ANY(w.capabilities))
+                    )
+               )
+             )
            ORDER BY priority, run_after, queued_at
            FOR UPDATE SKIP LOCKED
            LIMIT 1
@@ -444,6 +523,14 @@ export function createJobQueue(pool: DatabasePool): JobQueue {
           Math.max(1, Math.round(leaseMs / 1_000)),
           filter?.jobTypes ?? null,
           filter?.excludeJobTypes ?? null,
+          filter?.machine?.trim() || null,
+          [...(filter?.stickyJobTypes ?? [])],
+          filter?.machine?.trim() && Number.isFinite(filter?.rank)
+            ? Math.round(filter.rank as number)
+            : null,
+          [...(filter?.rankedEncodeJobTypes ?? [])],
+          [...(filter?.rankedDownloadJobTypes ?? [])],
+          RANKED_MACHINE_FRESH_SECONDS,
         ],
       );
       const row = result.rows[0];
@@ -735,6 +822,44 @@ export function createJobQueue(pool: DatabasePool): JobQueue {
         values,
       );
       return result.rows.map((row) => row.id);
+    },
+
+    releaseMachinePins: async ({ jobTypes, machine, absentForMs }) => {
+      if (jobTypes.length === 0) return [];
+      if (!machine?.trim() && absentForMs === undefined) return [];
+      const result = await pool.query<{
+        id: string;
+        job_type: string;
+        machine: string;
+      }>(
+        `WITH released AS (
+           SELECT id, machine FROM jobs j
+            WHERE j.status = 'queued' AND j.machine IS NOT NULL
+              AND j.job_type = ANY($1::text[])
+              AND ($2::text IS NULL OR j.machine = $2::text)
+              AND ($3::int IS NULL OR NOT EXISTS (
+                SELECT 1 FROM workers w
+                 WHERE w.name = j.machine
+                   AND w.last_seen_at > now() - make_interval(secs => $3)))
+            FOR UPDATE SKIP LOCKED
+         )
+         UPDATE jobs SET machine = NULL
+           FROM released
+          WHERE jobs.id = released.id
+         RETURNING jobs.id, jobs.job_type, released.machine`,
+        [
+          [...jobTypes],
+          machine?.trim() || null,
+          absentForMs === undefined
+            ? null
+            : Math.max(1, Math.round(absentForMs / 1_000)),
+        ],
+      );
+      return result.rows.map((row) => ({
+        id: row.id,
+        jobType: row.job_type,
+        machine: row.machine,
+      }));
     },
 
     reclaimExpiredLeases: async () => {

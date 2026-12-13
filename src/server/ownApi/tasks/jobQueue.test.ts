@@ -93,6 +93,25 @@ describe("enqueueing a job", () => {
     ).resolves.toBe("job-1");
     expect(query).toHaveBeenCalledTimes(1);
   });
+
+  it("puts short work ahead of the backlog unless the caller chose a place", async () => {
+    const { pool, query } = poolThatRecords();
+    const queue = createJobQueue(pool);
+    const priorityOf = (call: number) => query.mock.calls[call]?.[1]?.[3];
+
+    await queue.enqueue({
+      jobType: "library.scan",
+      payload: { libraryId: "l" },
+    });
+    await queue.enqueue({
+      jobType: "metadata.refresh",
+      payload: { itemId: "i" },
+    });
+    await queue.enqueue({ jobType: "subtitle.run" });
+    await queue.enqueue({ jobType: "library.scan", priority: 150 });
+
+    expect([0, 1, 2, 3].map(priorityOf)).toEqual([95, 95, 100, 150]);
+  });
 });
 
 /**
@@ -112,6 +131,12 @@ describe("claiming with a lane filter", () => {
       60,
       ["media.process"],
       null,
+      null,
+      [],
+      null,
+      [],
+      [],
+      60,
     ]);
 
     await queue.claim("worker-1", 60_000, {
@@ -122,6 +147,12 @@ describe("claiming with a lane filter", () => {
       60,
       null,
       ["media.process"],
+      null,
+      [],
+      null,
+      [],
+      [],
+      60,
     ]);
   });
 
@@ -142,6 +173,62 @@ describe("claiming with a lane filter", () => {
     const queue = createJobQueue(pool);
 
     await queue.claim("worker-1", 60_000);
-    expect(query.mock.calls[0]?.[1]).toEqual(["worker-1", 60, null, null]);
+    expect(query.mock.calls[0]?.[1]).toEqual([
+      "worker-1",
+      60,
+      null,
+      null,
+      null,
+      [],
+      null,
+      [],
+      [],
+      60,
+    ]);
+  });
+
+  it("claims only unpinned rows and its own machine's, and pins sticky types to it", async () => {
+    const { pool, query } = poolThatRecords();
+    const queue = createJobQueue(pool);
+
+    await queue.claim("worker-1", 60_000, {
+      jobTypes: ["media.process"],
+      machine: " MSI ",
+      stickyJobTypes: ["media.process"],
+    });
+
+    const sql = String(query.mock.calls[0]?.[0]);
+    expect(sql).toContain("(machine IS NULL OR machine = $5::text)");
+    expect(sql).toMatch(
+      /machine = CASE\s+WHEN \$5::text IS NOT NULL AND job_type = ANY\(\$6::text\[\]\)/,
+    );
+    expect(query.mock.calls[0]?.[1]).toEqual([
+      "worker-1",
+      60,
+      ["media.process"],
+      null,
+      "MSI",
+      ["media.process"],
+      null,
+      [],
+      [],
+      60,
+    ]);
+  });
+
+  it("writes a pin on enqueue only when one is asked for", async () => {
+    const { pool, query } = poolThatRecords();
+    const queue = createJobQueue(pool);
+
+    await queue
+      .enqueue({ jobType: "storage.collect", machine: "Server" })
+      .catch(() => undefined);
+    await queue.enqueue({ jobType: "library.scan" }).catch(() => undefined);
+
+    const inserts = query.mock.calls.filter((call) =>
+      String(call[0]).includes("INSERT INTO jobs"),
+    );
+    expect(inserts[0]?.[1]?.[7]).toBe("Server");
+    expect(inserts[1]?.[1]?.[7]).toBeNull();
   });
 });

@@ -1,4 +1,6 @@
 import {
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -18,7 +20,9 @@ import {
   VolumeX,
 } from "lucide-react";
 import { useLanguage } from "../../i18n/LanguageContext";
-import { DwellClock } from "../../lib/dwellClock";
+import { DWELL_STROKE, DwellClock } from "../../lib/dwellClock";
+import { useMotionLabEnabled } from "../../lib/heroMotionLab";
+import { useCarouselArrowKeys } from "../../lib/keyboardShortcuts";
 import { useBake } from "../../lib/timeline/bake";
 import { Curve, derive, type TweenControls } from "../../lib/timeline/curve";
 import { getItemDisplayMetadata } from "../../lib/itemMetadataPreferences";
@@ -27,9 +31,11 @@ import type { MediaItem } from "../../lib/types";
 import { HeroControlButton, HeroCopyBlock } from "./HeroCopy";
 import type { DrawnSize } from "./useReportedSize";
 import { NavbarVeil } from "./NavbarVeil";
+import { DwellRing } from "./DwellRing";
 import { useSmartContinueItems } from "./useSmartContinueItems";
 import {
   getHeroImageCandidates,
+  getStageImageCandidates,
   readHeroTrailersEnabledPreference,
   saveHeroTrailersEnabledPreference,
 } from "../hero/heroModel";
@@ -51,8 +57,10 @@ import {
   TITLE_SCALE,
   arrivalPlacement,
   droppedPlacement,
+  heroForm,
   heroLayout,
   liftDurationS,
+  miniatureArtworkUrl,
   previousIndex,
   pushedBackPlacement,
   queueCount,
@@ -106,9 +114,23 @@ const QUEUE_DIM = 0;
  * thing being pushed.
  */
 const SWIPE_DISTANCE_PX = 56;
+// Only for an administrator who switched the motion lab on.
+const HeroMotionLab = lazy(() => import("./HeroMotionLab"));
+
 const SWIPE_VELOCITY_PX_PER_MS = 0.45;
 const SWIPE_GIVE = 0.22;
 const SWIPE_GIVE_MAX_PX = 44;
+/**
+ * A press that arrives while a travel is under way waits for it, so no two
+ * travels ever overlap. Only one waits: more would keep the hero moving
+ * after the hand has stopped.
+ */
+const MAX_PENDING = 1;
+
+type HeroCommand =
+  | { kind: "next" }
+  | { kind: "previous" }
+  | { kind: "pick"; id: string };
 
 interface HomeHeroProps {
   items: MediaItem[];
@@ -178,6 +200,8 @@ export function HomeHero({
   const [layers, setLayers] = useState<Layer[]>([]);
   const motions = useRef(new Map<string, CompositionMotion>());
   const busyRef = useRef(false);
+  const pendingRef = useRef<HeroCommand[]>([]);
+  const isDrainingRef = useRef(false);
   const [copyItemId, setCopyItemId] = useState<string | null>(null);
   const [hasOpened, setHasOpened] = useState(false);
   // The loading skeleton stays over the hero until the first artwork is in,
@@ -185,6 +209,11 @@ export function HomeHero({
   const [isArtworkReady, setIsArtworkReady] = useState(false);
   const [isSkeletonGone, setIsSkeletonGone] = useState(false);
   const [isTravelling, setIsTravelling] = useState(false);
+  /** The miniature under the pointer, which the halo stands under. */
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  // The motion lab can move the title and the dock; it asks for a redraw.
+  const [, setLabTuning] = useState(0);
+  const isMotionLabOn = useMotionLabEnabled();
   const readyRef = useRef(false);
 
   const [isPaused, setIsPaused] = useState(false);
@@ -192,7 +221,7 @@ export function HomeHero({
   const [isDocumentVisible, setIsDocumentVisible] = useState(
     typeof document === "undefined" ? true : !document.hidden,
   );
-  const [clock] = useState(() => new DwellClock(HERO_DWELL_MS));
+  const [clock] = useState(() => new DwellClock(HERO_DWELL_MS, DWELL_STROKE));
 
   const [areTrailersEnabled, setAreTrailersEnabled] = useState(
     readHeroTrailersEnabledPreference,
@@ -318,7 +347,7 @@ export function HomeHero({
         } else {
           const entry = motionFor(id, target, 1);
           void entry.dim.tween(QUEUE_DIM, {
-            duration: reduceMotion ? 0 : 0.4,
+            duration: reduceMotion ? 0 : HERO_MOTION.queueArriveDimS,
             ease: "linear",
           });
         }
@@ -403,8 +432,11 @@ export function HomeHero({
       if (!entry) return;
       place(entry, slotPlacement(size, slots[position]!));
       void entry.dim.tween(QUEUE_DIM, {
-        duration: reduceMotion ? 0 : 0.5,
-        delay: reduceMotion ? 0 : HERO_MOTION.openQueueDelayS + position * 0.06,
+        duration: reduceMotion ? 0 : HERO_MOTION.openQueueDimS,
+        delay: reduceMotion
+          ? 0
+          : HERO_MOTION.openQueueDelayS +
+            position * HERO_MOTION.openQueueStaggerS,
         ease: "easeOut",
       });
     });
@@ -431,6 +463,7 @@ export function HomeHero({
       if (!size || busyRef.current || total < 2 || !hasOpened) return;
       busyRef.current = true;
       setIsTravelling(true);
+      setHoveredId(null);
       setIsTrailerPlaying(false);
       closeOverview();
       clock.reset();
@@ -528,7 +561,10 @@ export function HomeHero({
         // The incoming title grows out of its slot over the stage.
         const rising = motions.current.get(incoming.Id)!;
         moveTo(rising, stagePlacement(), liftOptions);
-        void rising.dim.tween(0, { duration: lift * 0.5, ease: "linear" });
+        void rising.dim.tween(0, {
+          duration: lift * HERO_MOTION.riseUndimShare,
+          ease: "linear",
+        });
 
         // The outgoing one recedes beneath it.
         const under = motions.current.get(outgoing.Id)!;
@@ -651,6 +687,56 @@ export function HomeHero({
     [closeOverview, hasOpened, items, motionFor, clock, reduceMotion, total],
   );
 
+  // ------------------------------------------------------------ commands
+  const perform = useCallback(
+    async (command: HeroCommand) => {
+      if (command.kind === "next") return travel("forward");
+      if (command.kind === "previous") return travel("backward");
+      // A pick is by title, so one that waited still goes where it was
+      // aimed, now that the queue has moved; one no longer in it is dropped.
+      const size = stageRef.current;
+      if (!size) return;
+      const position = queueIndices(
+        stageIndexRef.current,
+        total,
+        queueCount(size),
+      ).findIndex((index) => items[index]?.Id === command.id);
+      if (position >= 0) await travel("forward", position);
+    },
+    [items, total, travel],
+  );
+
+  /**
+   * Runs a press now, or after the travel under way. A press that changes
+   * course, back after forward or a title picked, replaces whatever was
+   * waiting, so the hero follows the latest intent and not a backlog.
+   */
+  const request = useCallback(
+    (command: HeroCommand) => {
+      if (isDrainingRef.current) {
+        const pending = pendingRef.current;
+        const last = pending[pending.length - 1];
+        if (command.kind === "pick" || (last && last.kind !== command.kind)) {
+          pendingRef.current = [command];
+        } else if (pending.length < MAX_PENDING) {
+          pending.push(command);
+        }
+        return;
+      }
+      if (busyRef.current) return;
+      isDrainingRef.current = true;
+      void (async () => {
+        let next: HeroCommand | undefined = command;
+        while (next) {
+          await perform(next);
+          next = pendingRef.current.shift();
+        }
+        isDrainingRef.current = false;
+      })();
+    },
+    [perform],
+  );
+
   // The overview opening: one course drives the title's rise and growth, the
   // facts' rise and the text coming up under them, so none can disagree. Each
   // is linear in the overview, so tweening it on the same duration and curve
@@ -762,7 +848,7 @@ export function HomeHero({
     const entry = motions.current.get(stageItem.Id);
     if (!entry) return;
     const options = {
-      duration: reduceMotion ? 0 : 0.8,
+      duration: reduceMotion ? 0 : HERO_MOTION.trailerS,
       ease: HERO_MOTION.travelEase,
     };
     void entry.trailer.tween(isTrailerPlaying ? 1 : 0, options);
@@ -810,7 +896,7 @@ export function HomeHero({
     const entry = stageEntry();
     if (entry)
       void entry.x.tween(0, {
-        duration: reduceMotion ? 0 : 0.32,
+        duration: reduceMotion ? 0 : HERO_MOTION.swipeSettleS,
         ease: HERO_MOTION.settleEase,
       });
   };
@@ -844,20 +930,20 @@ export function HomeHero({
     [isTall, hasOpened],
   );
 
+  // Nothing touches the miniature under the pointer: a dark halo spreads
+  // under it, behind the queue, so no picture is shaded.
   const hover = (id: string, active: boolean) => {
-    if (busyRef.current) return;
-    const entry = motions.current.get(id);
-    if (!entry || !stage) return;
-    const position = queueIds.indexOf(id);
-    const slot = slots[position];
-    if (!slot) return;
-    const lift = active ? slot.height * 0.06 : 0;
-    const options = {
-      duration: reduceMotion ? 0 : 0.3,
-      ease: HERO_MOTION.settleEase,
-    };
-    void entry.y.tween(slot.y - lift, options);
+    if (active && busyRef.current) return;
+    setHoveredId((current) => (active ? id : current === id ? null : current));
   };
+
+  // ← and → move the queue from anywhere on the page while the hero is on
+  // screen, unless a row under the pointer or the focus claims them.
+  useCarouselArrowKeys(
+    sectionRef,
+    (direction) => request({ kind: direction }),
+    { isDefault: true },
+  );
 
   if (total === 0) {
     return (
@@ -874,10 +960,6 @@ export function HomeHero({
       className={`seyirlik-home-hero seyirlik-hero-stage relative mx-4 mt-2 mb-4 w-[calc(100%-2rem)] rounded-2xl touch-pan-y overflow-hidden bg-[#050607] ${HERO_HEIGHT_CLASS[fit]}`}
       aria-roledescription="carousel"
       aria-label={t("hero.featured")}
-      onKeyDown={(event) => {
-        if (event.key === "ArrowRight") void travel("forward");
-        if (event.key === "ArrowLeft") void travel("backward");
-      }}
       onPointerDown={(event) => {
         if (event.pointerType === "mouse" || !hasOpened || busyRef.current)
           return;
@@ -926,6 +1008,7 @@ export function HomeHero({
                 item={item}
                 stage={stage}
                 titleBox={layout!.title}
+                titleAlign={layout!.align}
                 logoMaxHeight={
                   stage.height -
                   layout!.menuClearance -
@@ -956,6 +1039,63 @@ export function HomeHero({
                     : undefined
                 }
               />
+            );
+          })
+        : null}
+
+      {/* The hover halo, one per slot: the miniature's own picture, blurred
+          into a glow of its colours round it. Over the stage, under the
+          queue, so the miniature itself is never touched. */}
+      {stage && hasOpened
+        ? slots.map((slot, position) => {
+            const id = queueIds[position];
+            const item = id ? itemsById.get(id) : undefined;
+            const url = item
+              ? getStageImageCandidates(item, heroForm(stage), stage.width)[0]
+                  ?.url
+              : undefined;
+            if (!url) return null;
+            const isOn =
+              !isTravelling &&
+              !isQueueAside &&
+              hoveredId !== null &&
+              id === hoveredId;
+            const blur = HERO_MOTION.hoverHaloPx;
+            // The picture is drawn larger than the miniature, so its colours
+            // reach out past the miniature's edge before the blur spreads
+            // them; round it, room for the blur to fade out in, as Safari
+            // clips a filter to its element's box.
+            const reach = HERO_MOTION.hoverHaloReachPx;
+            const room = reach + blur * 2.5;
+            return (
+              <div
+                key={position}
+                aria-hidden="true"
+                className="pointer-events-none absolute transition-opacity"
+                style={{
+                  zIndex: Z.rising,
+                  left: slot.x - room,
+                  top: slot.y - room,
+                  width: slot.width + room * 2,
+                  height: slot.height + room * 2,
+                  opacity: isOn ? HERO_MOTION.hoverHalo : 0,
+                  transitionDuration: `${reduceMotion ? 0 : HERO_MOTION.hoverS}s`,
+                  filter: `blur(${blur}px) saturate(${HERO_MOTION.hoverHaloSaturate})`,
+                }}
+              >
+                <img
+                  src={miniatureArtworkUrl(url, slot.width)}
+                  alt=""
+                  draggable={false}
+                  className="absolute rounded-[12px] object-cover"
+                  style={{
+                    left: room - reach,
+                    top: room - reach,
+                    width: slot.width + reach * 2,
+                    height: slot.height + reach * 2,
+                  }}
+                />
+              </div>
             );
           })
         : null}
@@ -1015,7 +1155,6 @@ export function HomeHero({
                   }}
                   aria-label={title}
                   tabIndex={isQueueAside ? -1 : undefined}
-                  disabled={isTravelling}
                   onMouseEnter={() => hover(id, true)}
                   onMouseLeave={() => hover(id, false)}
                   onFocus={() => hover(id, true)}
@@ -1024,35 +1163,14 @@ export function HomeHero({
                     hover(id, false);
                     // The card it was focused on is about to leave the queue.
                     event.currentTarget.blur();
-                    void travel("forward", position);
+                    request({ kind: "pick", id });
                   }}
                 />
               );
             })
           : null}
 
-        {stage && headSlot ? (
-          <motion.div
-            aria-hidden="true"
-            className="pointer-events-none absolute z-[5] h-[2px] overflow-hidden rounded-full bg-white/15"
-            style={{
-              left: headSlot.x,
-              top: headSlot.y + headSlot.height + 10,
-              width: headSlot.width,
-            }}
-            initial={{ opacity: 0 }}
-            animate={{
-              opacity:
-                isArtworkReady && !isTravelling && !isTrailerPlaying ? 1 : 0,
-            }}
-            transition={{ duration: reduceMotion ? 0 : 0.35 }}
-          >
-            <div
-              ref={clock.attach}
-              className="h-full origin-left bg-[var(--accent)] [transform:scaleX(0)]"
-            />
-          </motion.div>
-        ) : null}
+
 
         {stage && headSlot && total > 1 ? (
           <motion.div
@@ -1067,11 +1185,17 @@ export function HomeHero({
             initial={{ opacity: 0 }}
             animate={{ opacity: isArtworkReady ? 1 : 0 }}
             transition={{
-              duration: reduceMotion ? 0 : 0.5,
+              duration: reduceMotion ? 0 : HERO_MOTION.openQueueFadeS,
               delay: reduceMotion ? 0 : HERO_MOTION.openQueueDelayS,
               ease: "easeOut",
             }}
           >
+            {/* The title's time on stage, drawn round the controls' border. */}
+            <DwellRing
+              attach={clock.attach}
+              isShown={isArtworkReady && !isTravelling && !isTrailerPlaying}
+              fadeS={reduceMotion ? 0 : HERO_MOTION.progressFadeS}
+            />
             {trailerUrl ? (
               <>
                 {isTrailerPlaying ? (
@@ -1119,8 +1243,8 @@ export function HomeHero({
               show themselves while they hold the focus. */}
             <HeroControlButton
               label={t("hero.previous")}
-              onClick={() => void travel("backward")}
-              disabled={isTravelling}
+              onClick={() => request({ kind: "previous" })}
+              shortcut="←"
               touch={isCompact}
               className={isCompact ? "sr-only focus-visible:not-sr-only" : ""}
             >
@@ -1128,7 +1252,10 @@ export function HomeHero({
             </HeroControlButton>
             <HeroControlButton
               label={isPaused ? t("hero.resume") : t("hero.pause")}
-              onClick={() => setIsPaused((current) => !current)}
+              onClick={() => {
+                pendingRef.current = [];
+                setIsPaused((current) => !current);
+              }}
               touch={isCompact}
             >
               {isPaused ? (
@@ -1139,8 +1266,8 @@ export function HomeHero({
             </HeroControlButton>
             <HeroControlButton
               label={t("hero.next")}
-              onClick={() => void travel("forward")}
-              disabled={isTravelling}
+              onClick={() => request({ kind: "next" })}
+              shortcut="→"
               touch={isCompact}
               className={isCompact ? "sr-only focus-visible:not-sr-only" : ""}
             >
@@ -1162,6 +1289,18 @@ export function HomeHero({
         ) : null}
       </div>
 
+      {isMotionLabOn ? (
+        <Suspense fallback={null}>
+          <HeroMotionLab
+            stage={stage}
+            isTravelling={isTravelling}
+            onPrevious={() => void travel("backward")}
+            onNext={() => void travel("forward")}
+            onTune={() => setLabTuning((count) => count + 1)}
+          />
+        </Suspense>
+      ) : null}
+
       {/* Loading: the skeleton, piece for piece where the hero's own pieces
           will be, fading off as the first artwork fades in. */}
       {stage && !isSkeletonGone ? (
@@ -1170,7 +1309,10 @@ export function HomeHero({
           className="pointer-events-none absolute inset-0 z-[7]"
           initial={false}
           animate={{ opacity: isArtworkReady ? 0 : 1 }}
-          transition={{ duration: reduceMotion ? 0 : 0.5, ease: "easeOut" }}
+          transition={{
+            duration: reduceMotion ? 0 : HERO_MOTION.skeletonFadeS,
+            ease: "easeOut",
+          }}
           onAnimationComplete={() => {
             if (isArtworkReady) setIsSkeletonGone(true);
           }}

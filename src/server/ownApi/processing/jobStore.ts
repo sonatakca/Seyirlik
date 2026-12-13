@@ -6,16 +6,6 @@ import type {
   VolumeIdentity,
 } from "../../../renditions/processing/storageIdentity";
 
-/** Job rows that still own retryable scratch; shared by startup and periodic cleanup. */
-export const WORKSPACE_CLAIMING_STATES = [
-  "pending",
-  "queued",
-  "running",
-  "paused",
-  "failed",
-  "cancelled",
-] as const;
-
 /**
  * The durable record of one media-processing job.
  *
@@ -306,6 +296,19 @@ const COLUMNS = `
 const QUEUE_PRIORITY_BASE = 100;
 
 /**
+ * A guard on the whole-queue listing, not a page size. The queue is listed in
+ * full so it can be reordered in full; this only stops a runaway enqueue from
+ * turning one poll into an unbounded read.
+ */
+export const ACTIVE_LISTING_CEILING = 5_000;
+
+/**
+ * How far the page's history can be shown. It grows by "Show more" and is
+ * re-read on every poll, so it is bounded well below the queue's guard.
+ */
+export const HISTORY_LISTING_CEILING = 1_000;
+
+/**
  * The ceiling on a recorded failure message.
  *
  * Trimmed rather than rejected, which is the whole point. The column was once
@@ -491,11 +494,30 @@ export interface ProcessingJobStore {
   get(id: string): Promise<ProcessingJobRecord | null>;
   getByQueueJobId(jobId: string): Promise<ProcessingJobRecord | null>;
   findActiveForFile(mediaFileId: string): Promise<ProcessingJobRecord | null>;
+  /**
+   * Whether a later job for the same item and profile has succeeded.
+   *
+   * Asked by the scratch collector: once a later attempt has published the
+   * title, an earlier failed or cancelled attempt's workspace is something
+   * nothing will resume from. Compared in the database, at its own
+   * microsecond precision, so a job can never count as later than itself.
+   */
+  laterAttemptSucceeded(id: string): Promise<boolean>;
   /** Removes a finished history entry. Active work is deliberately retained. */
   deleteFinished(id: string): Promise<boolean>;
+  /**
+   * Jobs for the processing page.
+   *
+   * `outcome` splits the listing the way the page does. `active` is the whole
+   * queue — unbounded by default, because the line is one order and a page that
+   * shows only its head cannot move anything past it. `finished` is history,
+   * newest first, read as far as `limit` (and from `offset`).
+   */
   list(options?: {
     state?: ProcessingState;
+    outcome?: "active" | "finished";
     limit?: number;
+    offset?: number;
   }): Promise<ProcessingJobRecord[]>;
   /**
    * The priority a newly queued job should take to land at the back of the
@@ -572,7 +594,15 @@ export interface ProcessingJobStore {
    * are released by the paths that own them.
    */
   finalizeCancelled(id: string): Promise<ProcessingJobRecord | null>;
-  listPaused(reason: ProcessingPauseReason): Promise<ProcessingJobRecord[]>;
+  /**
+   * Jobs paused for `reason`. Given a machine, only its own jobs and the ones
+   * no machine has started yet: another machine's held encode is that
+   * machine's storage's business, and its checkpoints are on that machine.
+   */
+  listPaused(
+    reason: ProcessingPauseReason,
+    machine?: string,
+  ): Promise<ProcessingJobRecord[]>;
   listActive(): Promise<ProcessingJobRecord[]>;
   /**
    * Starts a new attempt, resetting everything scoped to an attempt.
@@ -622,7 +652,15 @@ export interface ProcessingJobStore {
    * Returns jobs abandoned by a worker that stopped, so they can be resumed or
    * failed on the next start rather than sitting at `running` for ever.
    */
-  findInterrupted(): Promise<ProcessingJobRecord[]>;
+  /**
+   * Given a machine, only the jobs that machine was running. With several
+   * machines encoding at once, "running when this process started" is true of
+   * every other machine's live work, and treating that as abandoned is how one
+   * machine's restart would pause another machine's encode. Rows with no
+   * machine recorded come from releases older than the pool and belong to
+   * whoever starts first.
+   */
+  findInterrupted(machine?: string): Promise<ProcessingJobRecord[]>;
   /**
    * How long each phase of recent successful jobs actually took.
    *
@@ -727,6 +765,22 @@ export function createProcessingJobStore(
       return result.rows[0] ? toRecord(result.rows[0]) : null;
     },
 
+    async laterAttemptSucceeded(id) {
+      const result = await pool.query(
+        `SELECT 1
+           FROM processing_jobs AS this
+           JOIN processing_jobs AS later
+             ON later.item_id = this.item_id
+            AND later.profile = this.profile
+            AND later.id <> this.id
+            AND later.created_at > this.created_at
+          WHERE this.id = $1 AND later.state = 'succeeded'
+          LIMIT 1`,
+        [id],
+      );
+      return (result.rowCount ?? 0) > 0;
+    },
+
     async deleteFinished(id) {
       const result = await pool.query(
         `DELETE FROM processing_jobs
@@ -737,7 +791,37 @@ export function createProcessingJobStore(
     },
 
     async list(options = {}) {
-      const limit = Math.min(Math.max(options.limit ?? 50, 1), 200);
+      const ceiling =
+        options.outcome === "active"
+          ? ACTIVE_LISTING_CEILING
+          : options.outcome === "finished"
+            ? HISTORY_LISTING_CEILING
+            : 200;
+      const limit = Math.min(
+        Math.max(
+          options.limit ?? (options.outcome === "active" ? ceiling : 50),
+          1,
+        ),
+        ceiling,
+      );
+      const offset = Math.max(0, Math.trunc(options.offset ?? 0));
+      if (options.outcome === "finished") {
+        /*
+         * Ordered by when the job ended, with the id as a tiebreak, so pages
+         * neither repeat nor skip a row. `finished_at` can be missing on a row
+         * whose worker vanished; the creation time stands in for it, as it
+         * does on the page.
+         */
+        const result = await pool.query<RawRow>(
+          `SELECT ${QUALIFIED_COLUMNS}, NULL::int AS queue_priority
+             FROM processing_jobs AS job
+            WHERE job.state IN ('succeeded', 'failed', 'cancelled')
+            ORDER BY COALESCE(job.finished_at, job.created_at) DESC, job.id DESC
+            LIMIT $1 OFFSET $2`,
+          [limit, offset],
+        );
+        return result.rows.map(toRecord);
+      }
       /*
        * Joined to the attempt so every listing can say where a job stands in
        * the line. The join is `LEFT`: a job whose attempt has finished, failed
@@ -759,6 +843,8 @@ export function createProcessingJobStore(
                FROM processing_jobs AS job
                LEFT JOIN jobs AS attempt
                  ON attempt.id = job.job_id AND attempt.status = 'queued'
+              WHERE $2::boolean IS FALSE
+                 OR job.state IN ('pending', 'queued', 'running', 'paused')
               -- Apply the limit after choosing active work. Otherwise newer
               -- history and bulk-enqueued jobs hide an older running encode.
               ORDER BY CASE job.state
@@ -774,7 +860,7 @@ export function createProcessingJobStore(
                          THEN job.created_at END ASC,
                        job.created_at DESC
               LIMIT $1`,
-            [limit],
+            [limit, options.outcome === "active"],
           );
       return result.rows.map(toRecord);
     },
@@ -998,11 +1084,13 @@ export function createProcessingJobStore(
       return row ? toRecord(row) : null;
     },
 
-    async listPaused(reason) {
+    async listPaused(reason, machine) {
       const result = await pool.query<RawRow>(
         `SELECT ${COLUMNS} FROM processing_jobs
-          WHERE paused_reason = $1 ORDER BY created_at`,
-        [reason],
+          WHERE paused_reason = $1
+            AND ($2::text IS NULL OR processed_by IS NULL OR processed_by = $2::text)
+          ORDER BY created_at`,
+        [reason, machine?.trim() || null],
       );
       return result.rows.map(toRecord);
     },
@@ -1296,9 +1384,12 @@ export function createProcessingJobStore(
       return result.rowCount ?? 0;
     },
 
-    async findInterrupted() {
+    async findInterrupted(machine) {
       const result = await pool.query<RawRow>(
-        `SELECT ${COLUMNS} FROM processing_jobs WHERE state = 'running'`,
+        `SELECT ${COLUMNS} FROM processing_jobs
+          WHERE state = 'running'
+            AND ($1::text IS NULL OR processed_by IS NULL OR processed_by = $1::text)`,
+        [machine?.trim() || null],
       );
       return result.rows.map(toRecord);
     },

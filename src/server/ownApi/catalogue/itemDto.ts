@@ -1,3 +1,4 @@
+import type { FileEpisodeView } from "./fileEpisodes";
 import type { CatalogueItemRow, ItemKind } from "./catalogueRepository";
 
 /**
@@ -11,6 +12,15 @@ import type { CatalogueItemRow, ItemKind } from "./catalogueRepository";
 
 export type ItemImageType = "cover" | "backdrop" | "logo" | "thumb" | "banner";
 
+/**
+ * A point in an image, as fractions of its width and height from its top-left
+ * corner: the part a crop should keep in view.
+ */
+export interface ImageFocus {
+  x: number;
+  y: number;
+}
+
 export interface ImageRefDto {
   /** Opaque id for `/images/:imageId`. */
   id: string;
@@ -18,6 +28,8 @@ export interface ImageRefDto {
   tag: string;
   width?: number;
   height?: number;
+  /** Absent means the picture's own centre. */
+  focus?: ImageFocus;
 }
 
 export interface ItemImagesDto {
@@ -51,6 +63,20 @@ export interface ItemDto {
   title: string;
   sortTitle: string;
   originalTitle?: string;
+  /**
+   * The provider's name for the title per language, keyed by ISO 639-1. A film
+   * or series is shown by `title` alone and is also searched by these after an
+   * administrator renamed it; an episode is shown by the one in the viewer's
+   * language, falling back to `title`.
+   */
+  localizedTitles?: Record<string, string>;
+  /** An episode's overview per language, falling back to `overview`. */
+  localizedOverviews?: Record<string, string>;
+  /**
+   * Names an administrator added so search finds the title by them too, such
+   * as a release title the provider does not list. Shown nowhere to viewers.
+   */
+  searchAliases?: string[];
   overview?: string;
   tagline?: string;
   productionYear?: number;
@@ -75,8 +101,17 @@ export interface ItemDto {
   isMissing: boolean;
   /** Fine logo placement on the card, or null when never adjusted. */
   logoLayout: { x: number; y: number; width: number; shadow: number } | null;
+  /** An episode's series placement, for cards that show the series poster. */
+  seriesLogoLayout?: { x: number; y: number; width: number; shadow: number };
   images: ItemImagesDto;
   userState?: UserItemStateDto;
+  /**
+   * Present when the episode plays from a file that holds several: that file,
+   * and this episode's stretch of its timeline when known.
+   */
+  playAs?: FileEpisodeView["playAs"];
+  /** Every episode in that file, in playing order, for the player to name. */
+  fileParts?: FileEpisodeView["fileParts"];
 }
 
 export interface ImageRecord {
@@ -87,6 +122,8 @@ export interface ImageRecord {
   contentHash: string;
   width: number | null;
   height: number | null;
+  /** Optional so records built without one (tests, fixtures) mean centred. */
+  focus?: ImageFocus | null;
 }
 
 export interface UserStateRecord {
@@ -106,6 +143,7 @@ function toImageRef(record: ImageRecord): ImageRefDto {
     tag: record.contentHash,
     ...(record.width === null ? {} : { width: record.width }),
     ...(record.height === null ? {} : { height: record.height }),
+    ...(record.focus ? { focus: record.focus } : {}),
   };
 }
 
@@ -204,11 +242,12 @@ export interface ToItemDtoContext {
   /** Series or season artwork, used when the item has none of its own. */
   inheritedImages?: ImageRecord[];
   userState?: UserStateRecord;
+  fileEpisodes?: FileEpisodeView;
 }
 
 export function toItemDto(
   row: CatalogueItemRow,
-  { images, inheritedImages, userState }: ToItemDtoContext = {},
+  { images, inheritedImages, userState, fileEpisodes }: ToItemDtoContext = {},
 ): ItemDto {
   const runtimeMs =
     row.runtimeMs === null ? undefined : Number(row.runtimeMs) || undefined;
@@ -220,6 +259,15 @@ export function toItemDto(
     title: row.title,
     sortTitle: row.sortTitle,
     ...(row.originalTitle ? { originalTitle: row.originalTitle } : {}),
+    ...(row.localizedTitles && Object.keys(row.localizedTitles).length > 0
+      ? { localizedTitles: row.localizedTitles }
+      : {}),
+    ...(row.localizedOverviews && Object.keys(row.localizedOverviews).length > 0
+      ? { localizedOverviews: row.localizedOverviews }
+      : {}),
+    ...(row.searchAliases && row.searchAliases.length > 0
+      ? { searchAliases: row.searchAliases }
+      : {}),
     ...(row.overview ? { overview: row.overview } : {}),
     ...(row.tagline ? { tagline: row.tagline } : {}),
     ...(row.productionYear === null
@@ -258,10 +306,17 @@ export function toItemDto(
     dateCreated: row.dateCreated.toISOString(),
     isMissing: row.missingSince !== null,
     logoLayout: row.logoLayout,
+    ...(row.seriesLogoLayout ? { seriesLogoLayout: row.seriesLogoLayout } : {}),
     images: buildImages(images, inheritedImages),
     ...(userState === undefined
       ? {}
       : { userState: toUserStateDto(userState, runtimeMs) }),
+    ...(fileEpisodes === undefined
+      ? {}
+      : {
+          playAs: fileEpisodes.playAs,
+          fileParts: fileEpisodes.fileParts,
+        }),
   };
 }
 

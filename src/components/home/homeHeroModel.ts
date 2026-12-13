@@ -10,6 +10,8 @@
  * thumbnail of the title, it is the title, smaller.
  */
 
+import { ARTWORK_VARIANT_WIDTHS } from "../../lib/artworkSizes";
+
 export interface StageSize {
   width: number;
   height: number;
@@ -53,11 +55,15 @@ export function heroDock(
   const compact = heroForm(stage) === "tall" || stage.width < 1200;
   const width = Math.min(compact ? 264 : 300, stage.width - 32);
   const isAside = !withQueue && heroForm(stage) === "wide";
+  const isLeft =
+    withQueue && heroForm(stage) === "wide" && HERO_MOTION.dockPlace === "left";
   return {
     width,
     left: isAside
       ? stage.width - wideInset(stage) - width
-      : (stage.width - width) / 2,
+      : isLeft
+        ? wideInset(stage)
+        : (stage.width - width) / 2,
     height: compact ? 102 : 113,
     bottom:
       heroForm(stage) === "tall"
@@ -73,25 +79,27 @@ export function heroDock(
  * Timing, in one place. Every trip of one kind takes the same time wherever it
  * starts, so lifting the third miniature feels like lifting the first.
  */
-export const HERO_MOTION = {
+type Bezier = [number, number, number, number];
+export type HeroPlace = "left" | "centre";
+
+const HERO_MOTION_DEFAULTS = {
   /**
-   * A title lifting from the queue to the stage, or back. Sine in-out: of the
-   * smooth curves it has the lowest peak speed (π/2 × the average), and on
-   * the longest trip the peak is what sets how short the trip can be.
+   * A title lifting from the queue to the stage, or back: quick, on a firm
+   * in-out curve, tuned by eye in the motion lab.
    */
-  travelS: 0.5,
+  travelS: 0.375,
   overviewS: 0.24,
-  travelEase: [0.37, 0, 0.63, 1] as [number, number, number, number],
+  travelEase: [0.6, 0, 0.4, 1] as Bezier,
   /**
    * The queue sliding along: every miniature in it, the ones closing up and
    * the ones arriving from beyond the edge, on one shared clock.
    */
-  slideS: 0.45,
-  slideDelayS: 0.06,
-  slideEase: [0.35, 0, 0.25, 1] as [number, number, number, number],
+  slideS: 0.275,
+  slideDelayS: 0.1,
+  slideEase: [0.35, 0, 0.25, 1] as Bezier,
   /** A title skipped over in the queue, sinking out of it. */
-  dropS: 0.26,
-  settleEase: [0.61, 1, 0.88, 1] as [number, number, number, number],
+  dropS: 0.275,
+  settleEase: [0.6, 1, 0.9, 1] as Bezier,
   /** What the outgoing title does under the incoming one: it recedes. */
   pushBackScale: 0.95,
   pushBackDim: 0.5,
@@ -104,24 +112,87 @@ export const HERO_MOTION = {
   copyEnterS: 0.34,
   copyEnterStaggerS: 0.05,
   /** Share of the lift after which the new title's copy starts rising. */
-  copyLeadIn: 0.72,
-} as const;
+  copyLeadIn: 0.7,
+  /** Share of the lift over which the incoming title's dim clears. */
+  riseUndimShare: 0.5,
+  /** A miniature arriving at the end of the queue dimming to its rest. */
+  queueArriveDimS: 0.4,
+  /** The queue's first appearance: each miniature's dim, and the gap between them. */
+  openQueueDimS: 0.5,
+  openQueueStaggerS: 0.06,
+  /** The queue's controls fading in on the first arrival. */
+  openQueueFadeS: 0.5,
+  /** The trailer fading over the artwork, or away. */
+  trailerS: 0.8,
+  /** A swipe let go short of a change, settling back. */
+  swipeSettleS: 0.32,
+  /**
+   * A glow of the miniature's own colours round it under the pointer: how
+   * long it takes to come or go, its blur, how far past the miniature its
+   * picture reaches before the blur, how strong it is, and its colour boost.
+   */
+  hoverS: 0.3,
+  hoverHaloPx: 32,
+  hoverHaloReachPx: 10,
+  hoverHalo: 1,
+  hoverHaloSaturate: 1.5,
+  /**
+   * Where the home hero's title and dock stand on a wide stage. Not motion,
+   * but kept here so the motion lab can try other arrangements on the live
+   * hero; with the title centred its copy is centred under it.
+   */
+  titlePlace: "centre" as HeroPlace,
+  dockPlace: "left" as HeroPlace,
+  /** The dwell ring round the controls fading as a title starts or stops travelling. */
+  progressFadeS: 0.35,
+  /**
+   * The navbar wordmark, kept here so the motion lab can tune it too: one lap
+   * through the six colours while anything loads, how many more laps it
+   * keeps going once loading ends (then it finishes coming round to the
+   * accent), how long it holds the accent, and its fade to white.
+   */
+  logoLapS: 0.5,
+  logoTailLaps: 5,
+  logoHoldS: 1,
+  logoFadeS: 1,
+  /** The skeleton giving way to the first artwork. */
+  skeletonFadeS: 0.5,
+  /**
+   * The fastest any edge may move, in px per frame at 60 fps on a 1080-tall
+   * canvas, scaled with the canvas. A lift from the far end of the queue to
+   * the full frame is the longest trip; this only lengthens it on the
+   * largest screens.
+   */
+  maxTravelPxPerFrameAt1080: 200,
+};
+
+export type HeroMotion = {
+  -readonly [Key in keyof typeof HERO_MOTION_DEFAULTS]: (typeof HERO_MOTION_DEFAULTS)[Key];
+};
+
+/**
+ * Every duration, delay, ease and distance the home hero moves by. Read at the
+ * moment a move starts, never copied, so the motion lab can retune the live
+ * hero (see `tuneHeroMotion`) and what it shows is exactly what ships.
+ */
+export const HERO_MOTION: Readonly<HeroMotion> = { ...HERO_MOTION_DEFAULTS };
+
+export function heroMotionDefaults(): Readonly<HeroMotion> {
+  return HERO_MOTION_DEFAULTS;
+}
+
+/** Sets the given values on the live hero, everything else to its default. */
+export function tuneHeroMotion(values: Partial<HeroMotion>): void {
+  Object.assign(HERO_MOTION, HERO_MOTION_DEFAULTS, values);
+}
 
 /** Time on stage before the next title lifts off. */
 export const HERO_DWELL_MS = 11_000;
 /** With a trailer: how long the artwork and copy hold before it starts. */
 export const HERO_TRAILER_DELAY_MS = 6_000;
 
-/**
- * The fastest any edge may move, in px per frame at 60 fps on a 1080-tall
- * canvas, scaled with the canvas. A lift from the far end of the queue to the
- * full frame is the longest trip; with the sine lift this keeps it near half
- * a second on any desktop, the fastest frames still a sweep and not a jump.
- */
-export const MAX_TRAVEL_PX_PER_FRAME_AT_1080 = 84;
-
 export function travelBudgetPxPerFrame(stage: StageSize): number {
-  return (MAX_TRAVEL_PX_PER_FRAME_AT_1080 * stage.height) / 1080;
+  return (HERO_MOTION.maxTravelPxPerFrameAt1080 * stage.height) / 1080;
 }
 
 const clamp = (value: number, min: number, max: number) =>
@@ -386,6 +457,20 @@ export interface HeroLayout {
   title: { left: number; bottom: number; width: number; height: number };
   /** The facts line's width: on a tall stage it shares its row with the queue. */
   factsWidth: number;
+  /** The title and its copy: from the left margin, or centred on the stage. */
+  align: HeroPlace;
+  /** The facts line under the title: a title page's hero has it, home's not. */
+  showFacts: boolean;
+  /**
+   * The overview's panel grows with the title as it opens (home), or only
+   * slides with it (a title page).
+   */
+  panelGrows: boolean;
+  /**
+   * With the dock on the left, how far its foot stands above the stage's:
+   * level with the queue's foot.
+   */
+  dockFoot: number | null;
   /** Between the facts and the actions. */
   actionsGap: number;
   /**
@@ -437,6 +522,9 @@ export const COPY_ROWS = {
   factsPx: 20,
   /** Between the facts and the overview. */
   factsGapPx: 12,
+  /** The overview's panel round its lines. */
+  overviewPanelPadXPx: 16,
+  overviewPanelPadYPx: 12,
   overviewLines: 3,
   overviewLineHeight: 1.55,
   /** Above the actions, under whatever sits there. */
@@ -478,13 +566,18 @@ function tallLayout(stage: StageSize, withQueue: boolean): HeroLayout {
       height: titleHeight,
     },
     factsWidth: column,
+    align: "left",
+    showFacts: !withQueue,
+    panelGrows: false,
+    dockFoot: null,
     actionsGap,
     actions: stage.width < 600 ? "compact" : "full",
     titleScale: TALL_TITLE_SCALE,
     menuClearance: stage.width < 1024 ? 92 : LOGO_MENU_CLEARANCE_PX,
     overviewFontPx,
     overviewHeight,
-    overviewLift: overviewHeight + COPY_ROWS.factsGapPx,
+    overviewLift:
+      overviewHeight + COPY_ROWS.overviewPanelPadYPx * 2 + COPY_ROWS.factsGapPx,
   };
 }
 
@@ -501,27 +594,42 @@ export function heroLayout(
     overviewFontPx * COPY_ROWS.overviewLineHeight * COPY_ROWS.overviewLines,
   );
   const dock = heroDock(stage, { withQueue });
-  const width = Math.max(
-    160,
-    Math.min(stage.width * 0.34, 600, dock.left - left - 20),
-  );
+  const isCentred = withQueue && HERO_MOTION.titlePlace === "centre";
+  const width = isCentred
+    ? Math.min(stage.width * 0.34, 600)
+    : Math.max(160, Math.min(stage.width * 0.34, 600, dock.left - left - 20));
+  const titleWidth = Math.min(compact ? 260 : 300, stage.width * 0.3);
+  const head = withQueue ? queueSlots(stage)[0] : undefined;
+  const dockFoot =
+    head && dock.left < left + 1 ? stage.height - head.y - head.height : null;
   return {
     form: "wide",
-    copy: { left, bottom, width, height: COPY_ROWS.factsPx },
+    copy: {
+      left: isCentred ? (stage.width - width) / 2 : left,
+      bottom,
+      width,
+      height: COPY_ROWS.factsPx,
+    },
     title: {
-      left,
-      bottom: bottom + COPY_ROWS.factsPx + 16,
-      width: Math.min(compact ? 260 : 300, stage.width * 0.3),
+      left: isCentred ? (stage.width - titleWidth) / 2 : left,
+      // Without the facts under it the title stands on the copy's foot.
+      bottom: withQueue ? bottom + 8 : bottom + COPY_ROWS.factsPx + 16,
+      width: titleWidth,
       height: 150,
     },
     factsWidth: width,
+    align: isCentred ? "centre" : "left",
+    showFacts: !withQueue,
+    panelGrows: withQueue,
+    dockFoot,
     actionsGap: COPY_ROWS.actionsGapPx,
     actions: "full",
     titleScale: TITLE_SCALE,
     menuClearance: stage.width < 1024 ? 92 : LOGO_MENU_CLEARANCE_PX,
     overviewFontPx,
     overviewHeight,
-    overviewLift: overviewHeight + COPY_ROWS.factsGapPx,
+    overviewLift:
+      overviewHeight + COPY_ROWS.overviewPanelPadYPx * 2 + COPY_ROWS.factsGapPx,
   };
 }
 
@@ -547,15 +655,29 @@ export interface TitleTransform {
 }
 
 /** What turns the stage's title box into the queue's, in the frame's own px. */
+/** The miniature's title box for a title drawn centred on stage: centred too. */
+export function queueTitleBox(align: HeroPlace): {
+  left: number;
+  bottom: number;
+  width: number;
+  height: number;
+} {
+  return align === "centre"
+    ? { ...QUEUE_TITLE_BOX, left: (1 - QUEUE_TITLE_BOX.width) / 2 }
+    : QUEUE_TITLE_BOX;
+}
+
 export function queueTitleTransform(
   stage: StageSize,
   title: HeroLayout["title"],
+  align: HeroPlace = "left",
 ): TitleTransform {
+  const queueBox = queueTitleBox(align);
   const box = {
-    left: stage.width * QUEUE_TITLE_BOX.left,
-    bottom: stage.height * QUEUE_TITLE_BOX.bottom,
-    width: stage.width * QUEUE_TITLE_BOX.width,
-    height: stage.height * QUEUE_TITLE_BOX.height,
+    left: stage.width * queueBox.left,
+    bottom: stage.height * queueBox.bottom,
+    width: stage.width * queueBox.width,
+    height: stage.height * queueBox.height,
   };
   return {
     x: box.left - title.left,
@@ -631,3 +753,28 @@ export const LOGO_MENU_CLEARANCE_PX = 112;
 
 /** A title page's back button: under the menu, on the copy's left edge. */
 export const TITLE_BACK_TOP_PX = 88;
+
+/** Widest a miniature's own copy is drawn, against its slot on screen. */
+const MINIATURE_HEADROOM = 1.5;
+
+/** The artwork's URL at a size a miniature of the given width draws near 1:1. */
+export function miniatureArtworkUrl(url: string, slotWidth: number): string {
+  const density =
+    typeof window === "undefined" ? 2 : Math.min(3, window.devicePixelRatio);
+  const wanted = slotWidth * density * MINIATURE_HEADROOM;
+  const width =
+    ARTWORK_VARIANT_WIDTHS.find((candidate) => candidate >= wanted) ??
+    ARTWORK_VARIANT_WIDTHS[ARTWORK_VARIANT_WIDTHS.length - 1];
+  return url.replace(/([?&]maxWidth=)\d+/, `$1${width}`);
+}
+
+/**
+ * How much of the miniature copy covers the full artwork: all of it in a
+ * slot, gone by three times the slot's scale, where the full picture is
+ * shrunk little enough to draw cleanly.
+ */
+export function miniatureCover(scale: number, slotScale: number): number {
+  const from = slotScale * 1.5;
+  const to = slotScale * 3;
+  return Math.min(1, Math.max(0, (to - scale) / (to - from)));
+}

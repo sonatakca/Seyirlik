@@ -1,5 +1,10 @@
 import type { ArtworkCandidate, ArtworkKind } from "../../lib/artworkApi";
 import type { MediaItem } from "../../lib/types";
+import {
+  foldTitleText,
+  matchesSearchText,
+  titleSearchNames,
+} from "../../lib/searchModel";
 import type { TranslationKey } from "../../i18n/translations";
 
 /**
@@ -57,21 +62,74 @@ export function supportsTmdbArtwork(item: MediaItem | undefined): boolean {
 }
 
 export function filterTitles(items: MediaItem[], search: string): MediaItem[] {
-  const query = search.trim().toLowerCase();
+  const query = search.trim();
   if (!query) return items;
 
-  return items.filter((item) => {
-    const haystack = [
-      item.Name,
-      item.OriginalTitle,
-      item.ProductionYear?.toString(),
+  return items.filter((item) =>
+    matchesSearchText(query, [
+      ...titleSearchNames(item),
+      item.ProductionYear,
       item.Id,
-    ]
-      .filter((value): value is string => Boolean(value))
-      .join(" ")
-      .toLowerCase();
-    return haystack.includes(query);
+    ]),
+  );
+}
+
+/** One name a title is also searchable by, and where it came from. */
+export interface TitleSearchName {
+  /** `original`, or the ISO 639-1 code of the provider's name. */
+  readonly source: "original" | (string & {});
+  readonly value: string;
+}
+
+/**
+ * The names search finds a title by besides its shown title, in the order the
+ * editor lists them: original first, then Turkish and English. A name equal to
+ * one already listed is left out (an English film's English title is its
+ * original), and so is one equal to the shown title, which needs no reminder.
+ */
+export function titleSearchNameChoices(item: MediaItem): TitleSearchName[] {
+  const localized = item.LocalizedTitles ?? {};
+  const ordered: TitleSearchName[] = [
+    ...(item.OriginalTitle
+      ? [{ source: "original", value: item.OriginalTitle }]
+      : []),
+    ...["tr", "en"]
+      .filter((language) => localized[language])
+      .map((language) => ({ source: language, value: localized[language] })),
+    ...Object.entries(localized)
+      .filter(([language]) => language !== "tr" && language !== "en")
+      .map(([source, value]) => ({ source, value })),
+  ];
+  const seen = new Set([foldTitleText(item.Name ?? "")]);
+  return ordered.filter((name) => {
+    const key = foldTitleText(name.value);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
   });
+}
+
+/** What adding a typed name to a title's own search names comes to. */
+export type SearchAliasAddition =
+  | { readonly kind: "added"; readonly names: string[] }
+  | { readonly kind: "empty" }
+  | { readonly kind: "known" };
+
+/**
+ * The title's own search names with one more, unless the typed name is blank
+ * or search already finds the title by it, Turkish letters and case aside.
+ */
+export function addSearchAlias(
+  item: MediaItem,
+  typed: string,
+): SearchAliasAddition {
+  const name = typed.replace(/\s+/g, " ").trim();
+  if (!name) return { kind: "empty" };
+  const key = foldTitleText(name);
+  if (titleSearchNames(item).some((known) => foldTitleText(known) === key)) {
+    return { kind: "known" };
+  }
+  return { kind: "added", names: [...(item.SearchAliases ?? []), name] };
 }
 
 export function matchesLanguageFilter(
@@ -87,9 +145,9 @@ export function matchesLanguageFilter(
  * How many candidates a set shows at first, and how many each "load more" adds.
  *
  * A popular film can have several hundred posters, and drawing them all at once
- * is megabytes of thumbnails nobody asked for. The server ranks by provider
- * vote, so the first page is the part worth seeing; the rest arrives a page at
- * a time rather than all at once or not at all.
+ * is megabytes of thumbnails nobody asked for. The sharpest images come first
+ * (see `selectCandidates`), so the first page is the part worth seeing; the
+ * rest arrives a page at a time rather than all at once or not at all.
  */
 export const ARTWORK_PAGE_SIZE = 24;
 
@@ -102,6 +160,22 @@ export function nextVisibleCount(current: number, total: number): number {
   return Math.min(current + ARTWORK_PAGE_SIZE, total);
 }
 
+/** Pixels in an image, or 0 when the provider gave no size. */
+function pixelCount(candidate: ArtworkCandidate): number {
+  return candidate.width && candidate.height
+    ? candidate.width * candidate.height
+    : 0;
+}
+
+/**
+ * One section's images, the sharpest first.
+ *
+ * Sorted by pixel count rather than by quality tier, so a 3000 px poster
+ * still comes before a 2400 px one. The sort is stable, so images of the same
+ * size keep the server's order, which is the provider's vote; images with no
+ * known size come last. Sorting happens before the page limit, so "load more"
+ * always reveals smaller images, never sharper ones that were held back.
+ */
 export function selectCandidates(
   candidates: ArtworkCandidate[],
   kind: ArtworkKind,
@@ -113,6 +187,7 @@ export function selectCandidates(
       (candidate) =>
         candidate.kind === kind && matchesLanguageFilter(candidate, filter),
     )
+    .sort((a, b) => pixelCount(b) - pixelCount(a))
     .slice(0, limit);
 }
 
@@ -148,6 +223,16 @@ export function hasStoredArtwork(
   );
 }
 
+/** The stored image a kind is drawn from, when there is one. */
+export function findStoredArtwork<
+  T extends { imageType: string; imageIndex: number },
+>(current: ReadonlyArray<T>, kind: ArtworkKind): T | undefined {
+  return current.find(
+    (image) =>
+      image.imageType === STORED_TYPE_BY_KIND[kind] && image.imageIndex === 0,
+  );
+}
+
 export function getStoredArtworkTag(
   current: ReadonlyArray<{
     imageType: string;
@@ -167,6 +252,56 @@ export function formatDimensions(
   height: number | null,
 ): string {
   return width && height ? `${width} × ${height}` : "—";
+}
+
+/** Whether an image is sharp enough for where Seyirlik draws it. */
+export type ArtworkQualityTone = "high" | "good" | "low";
+
+export interface ArtworkQuality {
+  readonly tone: ArtworkQualityTone;
+  /**
+   * A screen-resolution name for backdrops ("4K", "Full HD"), which is how
+   * people already think about a full-screen picture. Posters and logos have
+   * no such names, so they carry only the tone.
+   */
+  readonly resolution: string | null;
+}
+
+/**
+ * How good one image is for its kind, judged by the edge that limits it where
+ * it is drawn.
+ *
+ * - Backdrops fill the screen, so their width is measured against display
+ *   resolutions; anything under Full HD is soft on a laptop's retina screen.
+ * - Posters are tall cards, so their height counts. TMDB serves 2000 × 3000,
+ *   1000 × 1500 and 500 × 750 most often; the last is visibly soft on a phone.
+ * - Logos sit over the backdrop at up to roughly half the screen's width.
+ *
+ * `null` when the provider gave no size, since a guess would be worse than
+ * saying nothing.
+ */
+export function artworkQuality(
+  kind: ArtworkKind,
+  width: number | null,
+  height: number | null,
+): ArtworkQuality | null {
+  if (!width || !height) return null;
+  if (kind === "backdrop") {
+    if (width >= 3840) return { tone: "high", resolution: "4K" };
+    if (width >= 2560) return { tone: "high", resolution: "2K" };
+    if (width >= 1920) return { tone: "good", resolution: "Full HD" };
+    if (width >= 1280) return { tone: "low", resolution: "HD" };
+    return { tone: "low", resolution: "SD" };
+  }
+  const edge = kind === "poster" ? height : width;
+  const [high, good] = kind === "poster" ? [2400, 1400] : [1000, 500];
+  if (edge >= high) return { tone: "high", resolution: null };
+  if (edge >= good) return { tone: "good", resolution: null };
+  return { tone: "low", resolution: null };
+}
+
+export function getQualityLabelKey(tone: ArtworkQualityTone): TranslationKey {
+  return `tmdbArtwork.quality.${tone}` as TranslationKey;
 }
 
 export type StatusTone = "idle" | "busy" | "success" | "error";

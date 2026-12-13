@@ -3,6 +3,8 @@ import type { ArtworkCandidate } from "../../lib/artworkApi";
 import type { MediaItem } from "../../lib/types";
 import {
   ARTWORK_PAGE_SIZE,
+  addSearchAlias,
+  artworkQuality,
   countCandidates,
   filterTitles,
   formatDimensions,
@@ -20,6 +22,7 @@ import {
   languageName,
   languageOptions,
   titleArtworkOf,
+  titleSearchNameChoices,
 } from "./tmdbArtworkModel";
 
 function candidate(
@@ -81,6 +84,85 @@ describe("title selection", () => {
     ]);
     expect(filterTitles(titles, "   ")).toHaveLength(3);
   });
+
+  it("finds a renamed title by TMDB's names, typed without Turkish letters", () => {
+    const titles = [
+      item({
+        Id: "wolf",
+        Name: "Kurt",
+        OriginalTitle: "The Wolf of Wall Street",
+        LocalizedTitles: { tr: "Para Avcısı", en: "The Wolf of Wall Street" },
+        ProductionYear: 2013,
+      }),
+      item({ Id: "dune", Name: "Dune" }),
+    ];
+    for (const typed of ["kurt", "para avcisi", "PARA AVCISI", "wolf of"]) {
+      expect(filterTitles(titles, typed).map((entry) => entry.Id)).toEqual([
+        "wolf",
+      ]);
+    }
+  });
+
+  it("lists the names search also finds, without repeating one", () => {
+    const wolf = item({
+      Name: "Kurt",
+      OriginalTitle: "The Wolf of Wall Street",
+      LocalizedTitles: { en: "The Wolf of Wall Street", tr: "Para Avcısı" },
+    });
+    expect(titleSearchNameChoices(wolf)).toEqual([
+      { source: "original", value: "The Wolf of Wall Street" },
+      { source: "tr", value: "Para Avcısı" },
+    ]);
+    // The shown title needs no reminder that it is searchable.
+    expect(
+      titleSearchNameChoices({ ...wolf, Name: "Para Avcısı" }).map(
+        (name) => name.source,
+      ),
+    ).toEqual(["original"]);
+    expect(titleSearchNameChoices(item({ Name: "Dune" }))).toEqual([]);
+  });
+
+  it("finds a title by a name an administrator added", () => {
+    // TMDB lists one name per language, so another country's release title
+    // is only searchable once someone adds it.
+    const pirates = item({
+      Id: "pirates",
+      Name: "Karayip Korsanları: Salazar'ın İntikamı",
+      OriginalTitle: "Pirates of the Caribbean: Dead Men Tell No Tales",
+      SearchAliases: ["Pirates of the Caribbean: Salazar's Revenge"],
+    });
+    expect(
+      filterTitles([pirates], "salazar's revenge").map((entry) => entry.Id),
+    ).toEqual(["pirates"]);
+    // Listed apart from the provider's names, which they are not.
+    expect(titleSearchNameChoices(pirates)).toEqual([
+      {
+        source: "original",
+        value: "Pirates of the Caribbean: Dead Men Tell No Tales",
+      },
+    ]);
+  });
+
+  it("adds a typed name unless it is blank or already searchable", () => {
+    const pirates = item({
+      Name: "Karayip Korsanları: Salazar'ın İntikamı",
+      OriginalTitle: "Pirates of the Caribbean: Dead Men Tell No Tales",
+      LocalizedTitles: { tr: "Karayip Korsanları: Salazar'ın İntikamı" },
+      SearchAliases: ["Salazar's Revenge"],
+    });
+    expect(addSearchAlias(pirates, "  Pirates   5 ")).toEqual({
+      kind: "added",
+      names: ["Salazar's Revenge", "Pirates 5"],
+    });
+    expect(addSearchAlias(pirates, "   ")).toEqual({ kind: "empty" });
+    for (const typed of [
+      "SALAZAR'S REVENGE",
+      "karayip korsanlari: salazar'in intikami",
+      "pirates of the caribbean: dead men tell no tales",
+    ]) {
+      expect(addSearchAlias(pirates, typed)).toEqual({ kind: "known" });
+    }
+  });
 });
 
 describe("candidate filtering", () => {
@@ -105,7 +187,34 @@ describe("candidate filtering", () => {
     expect(selectCandidates(candidates, "logo", "all")).toEqual([]);
   });
 
-  it("shows the best rated first and reveals the rest a page at a time", () => {
+  it("shows the sharpest images first, whatever their vote", () => {
+    const mixed = [
+      candidate({ filePath: "/small.jpg", width: 500, height: 750 }),
+      candidate({ filePath: "/unknown.jpg", width: null, height: null }),
+      candidate({ filePath: "/large.jpg", width: 2000, height: 3000 }),
+      candidate({ filePath: "/medium.jpg", width: 1000, height: 1500 }),
+    ];
+    expect(
+      selectCandidates(mixed, "poster", "all").map((entry) => entry.filePath),
+    ).toEqual(["/large.jpg", "/medium.jpg", "/small.jpg", "/unknown.jpg"]);
+  });
+
+  it("keeps the next page's images smaller than the first page's", () => {
+    // Sorting after the page limit would hide a 4K backdrop behind "load more".
+    const many = Array.from({ length: 30 }, (_, index) =>
+      candidate({
+        filePath: `/b${index}.jpg`,
+        kind: "backdrop",
+        width: index === 29 ? 3840 : 1280,
+        height: index === 29 ? 2160 : 720,
+      }),
+    );
+    expect(selectCandidates(many, "backdrop", "all")[0]?.filePath).toBe(
+      "/b29.jpg",
+    );
+  });
+
+  it("among images of one size, shows the best rated first and reveals the rest a page at a time", () => {
     // Dune has 453 posters on TMDB, so drawing them all at once is megabytes of
     // thumbnails nobody asked for — but the rest must stay reachable.
     const many = Array.from({ length: 40 }, (_, index) =>
@@ -197,6 +306,40 @@ describe("stored artwork state", () => {
     expect(formatDimensions(2000, 3000)).toBe("2000 × 3000");
     expect(formatDimensions(null, 3000)).toBe("—");
     expect(formatDimensions(null, null)).toBe("—");
+  });
+});
+
+describe("artwork quality", () => {
+  it("names backdrops by the screen resolution they fill", () => {
+    expect(artworkQuality("backdrop", 3840, 2160)).toEqual({
+      tone: "high",
+      resolution: "4K",
+    });
+    expect(artworkQuality("backdrop", 2560, 1440)?.resolution).toBe("2K");
+    expect(artworkQuality("backdrop", 1920, 1080)).toEqual({
+      tone: "good",
+      resolution: "Full HD",
+    });
+    expect(artworkQuality("backdrop", 1280, 720)).toEqual({
+      tone: "low",
+      resolution: "HD",
+    });
+    expect(artworkQuality("backdrop", 780, 439)?.resolution).toBe("SD");
+  });
+
+  it("judges posters by height and logos by width", () => {
+    expect(artworkQuality("poster", 2000, 3000)?.tone).toBe("high");
+    expect(artworkQuality("poster", 1000, 1500)?.tone).toBe("good");
+    expect(artworkQuality("poster", 500, 750)?.tone).toBe("low");
+    expect(artworkQuality("logo", 1200, 300)?.tone).toBe("high");
+    expect(artworkQuality("logo", 600, 150)?.tone).toBe("good");
+    expect(artworkQuality("logo", 300, 80)?.tone).toBe("low");
+    expect(artworkQuality("poster", 2000, 3000)?.resolution).toBeNull();
+  });
+
+  it("says nothing when the provider gave no size", () => {
+    expect(artworkQuality("backdrop", null, 1080)).toBeNull();
+    expect(artworkQuality("poster", 2000, null)).toBeNull();
   });
 });
 

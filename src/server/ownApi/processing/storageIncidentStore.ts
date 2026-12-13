@@ -46,6 +46,8 @@ export interface StorageIncidentRecord extends StorageHealthRecord {
   identity: VolumeIdentity | null;
   createdAtMs: number;
   updatedAtMs: number;
+  /** The machine whose mount this is about; null before the pool. */
+  machine?: string | null;
 }
 
 export interface StorageIncidentStore {
@@ -114,6 +116,7 @@ interface RawRow {
   superseded_volume_uuid: string | null;
   created_at: Date;
   updated_at: Date;
+  machine?: string | null;
 }
 
 const COLUMNS = `
@@ -122,7 +125,7 @@ const COLUMNS = `
   verified_at, cleared_at, acknowledged_by,
   volume_uuid, volume_medium, volume_fs_type, device_node,
   identity_source, adopted_at, superseded_volume_uuid,
-  created_at, updated_at
+  created_at, updated_at, machine
 `;
 
 function toRecord(row: RawRow): StorageIncidentRecord {
@@ -167,6 +170,7 @@ function toRecord(row: RawRow): StorageIncidentRecord {
           },
     createdAtMs: row.created_at.getTime(),
     updatedAtMs: row.updated_at.getTime(),
+    machine: row.machine ?? null,
   };
 }
 
@@ -174,16 +178,31 @@ function toDate(ms: number | null | undefined): Date | null {
   return ms === null || ms === undefined ? null : new Date(ms);
 }
 
+/**
+ * Given a machine, the store records and reads that machine's incidents only.
+ *
+ * Every machine in the pool reaches the same Drive through a mount of its own,
+ * and on Windows two machines even spell the root the same way. One laptop's
+ * stalled mount says nothing about the server's, so a worker keeps to its own
+ * rows; rows from before machines were told apart (machine NULL) belong to no
+ * worker. Without a machine — the API process, which speaks for whichever
+ * machine an operator is looking at — every open incident on the root counts,
+ * as it always did.
+ */
 export function createStorageIncidentStore(
   pool: DatabasePool,
+  { machine }: { machine?: string } = {},
 ): StorageIncidentStore {
+  const owner = machine?.trim() || null;
   return {
     async findOpen(root) {
       const result = await pool.query<RawRow>(
         `SELECT ${COLUMNS} FROM storage_incidents
           WHERE storage_root = $1 AND cleared_at IS NULL
+            AND ($2::text IS NULL OR machine = $2::text)
+          ORDER BY created_at DESC
           LIMIT 1`,
-        [root],
+        [root, owner],
       );
       return result.rows[0] ? toRecord(result.rows[0]) : null;
     },
@@ -221,8 +240,8 @@ export function createStorageIncidentStore(
              first_fault_at, last_fault_at, processing_job_id,
              quarantined_at, verified_at, acknowledged_by
              , volume_uuid, volume_medium, volume_fs_type, device_node
-             , identity_source, adopted_at, superseded_volume_uuid
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+             , identity_source, adopted_at, superseded_volume_uuid, machine
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
            RETURNING ${COLUMNS}`,
           [
             randomUUID(),
@@ -246,6 +265,7 @@ export function createStorageIncidentStore(
             context.identity ? (context.adoption ? "adopted" : "probe") : null,
             context.adoption ? new Date(context.adoption.adoptedAtMs) : null,
             context.adoption?.supersededVolumeUuid ?? null,
+            owner,
           ],
         );
         return result.rows[0] ? toRecord(result.rows[0]) : null;

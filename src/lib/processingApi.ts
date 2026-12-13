@@ -496,6 +496,8 @@ export interface ProcessingMovieTitle extends ProcessingTitle {
 }
 
 export interface ProcessingEpisode extends ProcessingTitle {
+  /** The episode's name per interface language, where TMDB gives one. */
+  localizedTitles?: Record<string, string>;
   seasonNumber: number;
   episodeNumber: number | null;
   /** `S01E01`. */
@@ -527,6 +529,8 @@ export interface ProcessingSeries {
   title: string;
   sortTitle: string;
   productionYear: number | null;
+  /** Its other names (original, other languages, added); absent from older servers. */
+  searchNames?: string[];
   seasonCount: number;
   episodeCount: number;
   seasons: ProcessingSeason[];
@@ -584,11 +588,22 @@ export interface ProcessingOverview {
   jobTitles?: ProcessingJobTitle[];
 }
 
+/**
+ * The overview carries every unfinished job and one page of concluded ones.
+ * `history` picks that page; without it the server sends the newest.
+ */
 export function getProcessingOverview({
   background = false,
-}: { background?: boolean } = {}): Promise<ProcessingOverview> {
+  history,
+}: {
+  background?: boolean;
+  history?: { offset: number; limit: number };
+} = {}): Promise<ProcessingOverview> {
+  const query = history
+    ? `?historyOffset=${history.offset}&historyLimit=${history.limit}`
+    : "";
   return ownApiClient.request<ProcessingOverview>(
-    "/processing/overview",
+    `/processing/overview${query}`,
     background ? { background } : undefined,
   );
 }

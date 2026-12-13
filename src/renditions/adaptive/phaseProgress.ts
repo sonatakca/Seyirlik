@@ -269,7 +269,12 @@ export interface VerificationPhaseProgress {
  * (encodes, measurements) rather than as a fraction of an unknown total.
  */
 export interface PlanningPhaseProgress {
-  step: "timeline" | "rates";
+  /**
+   * `encoder` is a wait, not work: the plan is made and another title holds
+   * the worker's encoder (`encoderSlot.ts`). The fields keep what the steps
+   * before it reported.
+   */
+  step: "timeline" | "rates" | "encoder";
   /** Epoch boundaries whose frame times are being read. */
   boundaryCount: number;
   /** Epochs in the plan, once it is made. */
@@ -302,6 +307,12 @@ export interface SubtitleTrackProgress {
   state: "waiting" | "running" | "complete" | "skipped";
   /** Size of the WebVTT written, once it is. */
   bytes?: number;
+  /**
+   * How far the running track's read has got, 0 to 1, from FFmpeg's position
+   * in the source. Absent until FFmpeg reports one, and for a sidecar, which
+   * is a small local file.
+   */
+  fraction?: number;
 }
 
 /**
@@ -309,17 +320,24 @@ export interface SubtitleTrackProgress {
  *
  * One FFmpeg run per track, one after another, and an embedded track has to
  * read the whole source to find its cues, so a title with eight embedded
- * subtitle tracks reads its source eight times. Counted in tracks because that
- * is the unit of work: each run reports nothing until it has finished.
+ * subtitle tracks reads its source eight times. Counted in tracks, with the
+ * running track's own `fraction` carrying the read between them.
  */
 export interface SubtitlePhaseProgress {
   tracks: SubtitleTrackProgress[];
   completedTracks: number;
-  /** Finished (complete or skipped) over all tracks. */
+  /** Finished tracks plus the running track's fraction, over all tracks. */
   fraction: number;
   currentId?: string;
   /** When the running track started, so the page can say how long it has run. */
   currentStartedAtMs?: number;
+  /**
+   * Seconds left in the running read, from how fast it moved over the last
+   * two minutes. Absent until there is enough recent progress to judge.
+   * Never the average since the read began: a read whose first part came from
+   * the Drive cache looked minutes from done while it crawled over the network.
+   */
+  etaSeconds?: number;
   writtenBytes: number;
 }
 

@@ -1,7 +1,9 @@
 import { mediaAvailableSql } from "./mediaAvailability";
+import { PLAYABLE_FILE_ORDER, playableFileCandidatesSql } from "./fileEpisodes";
 import { contentRatingAllowedSql } from "./contentRating";
 import type { DatabasePool } from "../database/databasePool";
 import type { SearchCandidate } from "./searchRanking";
+import { otherSearchNames } from "./searchNames";
 
 export type ItemKind =
   | "movie"
@@ -21,6 +23,16 @@ export interface CatalogueItemRow {
   title: string;
   sortTitle: string;
   originalTitle: string | null;
+  /**
+   * The provider's name per language (`{"tr": …, "en": …}`): for search, and
+   * an episode's shown name in each language. Empty for an episode whose
+   * title an administrator wrote, so their wording shows in every language.
+   */
+  localizedTitles?: Record<string, string>;
+  /** An episode's overview per language; empty when its overview is locked. */
+  localizedOverviews?: Record<string, string>;
+  /** Names an administrator added so search finds the title by them too. */
+  searchAliases?: string[];
   overview: string | null;
   tagline: string | null;
   productionYear: number | null;
@@ -37,6 +49,11 @@ export interface CatalogueItemRow {
   missingSince: Date | null;
   /** Fine logo placement on the card, or null when never adjusted. */
   logoLayout: { x: number; y: number; width: number; shadow: number } | null;
+  /**
+   * An episode's card shows its series' poster and logo, so it needs the
+   * series' placement too. Absent when the series was never adjusted.
+   */
+  seriesLogoLayout?: { x: number; y: number; width: number; shadow: number };
   seriesTitle: string | null;
   seasonTitle: string | null;
   genres: string[];
@@ -51,6 +68,11 @@ const ITEM_COLUMNS = `
   item.title,
   item.sort_title,
   item.original_title,
+  CASE WHEN item.kind = 'episode' AND 'title' = ANY(item.locked_fields)
+    THEN '{}'::jsonb ELSE item.localized_titles END AS localized_titles,
+  CASE WHEN 'overview' = ANY(item.locked_fields)
+    THEN '{}'::jsonb ELSE item.localized_overviews END AS localized_overviews,
+  item.search_aliases,
   item.overview,
   item.tagline,
   item.production_year,
@@ -69,6 +91,10 @@ const ITEM_COLUMNS = `
   item.logo_offset_y,
   item.logo_width,
   item.logo_shadow,
+  series.logo_offset_x AS series_logo_offset_x,
+  series.logo_offset_y AS series_logo_offset_y,
+  series.logo_width AS series_logo_width,
+  series.logo_shadow AS series_logo_shadow,
   series.title AS series_title,
   season.title AS season_title,
   COALESCE(
@@ -97,6 +123,9 @@ interface RawItemRow extends Record<string, unknown> {
   title: string;
   sort_title: string;
   original_title: string | null;
+  localized_titles?: Record<string, string> | null;
+  localized_overviews?: Record<string, string> | null;
+  search_aliases?: string[] | null;
   overview: string | null;
   tagline: string | null;
   production_year: number | null;
@@ -115,12 +144,33 @@ interface RawItemRow extends Record<string, unknown> {
   logo_offset_y: number | null;
   logo_width: number | null;
   logo_shadow: number | null;
+  series_logo_offset_x: number | null;
+  series_logo_offset_y: number | null;
+  series_logo_width: number | null;
+  series_logo_shadow: number | null;
   series_title: string | null;
   season_title: string | null;
   genres: string[];
 }
 
+function toLogoLayout(
+  x: number | null,
+  y: number | null,
+  width: number | null,
+  shadow: number | null,
+): CatalogueItemRow["logoLayout"] {
+  return x === null || y === null || width === null || shadow === null
+    ? null
+    : { x, y, width, shadow };
+}
+
 function toItemRow(row: RawItemRow): CatalogueItemRow {
+  const seriesLogoLayout = toLogoLayout(
+    row.series_logo_offset_x,
+    row.series_logo_offset_y,
+    row.series_logo_width,
+    row.series_logo_shadow,
+  );
   return {
     id: row.id,
     libraryId: row.library_id,
@@ -130,6 +180,9 @@ function toItemRow(row: RawItemRow): CatalogueItemRow {
     title: row.title,
     sortTitle: row.sort_title,
     originalTitle: row.original_title,
+    localizedTitles: row.localized_titles ?? {},
+    localizedOverviews: row.localized_overviews ?? {},
+    searchAliases: row.search_aliases ?? [],
     overview: row.overview,
     tagline: row.tagline,
     productionYear: row.production_year,
@@ -144,18 +197,13 @@ function toItemRow(row: RawItemRow): CatalogueItemRow {
     recursiveItemCount: row.recursive_item_count,
     dateCreated: row.date_created,
     missingSince: row.missing_since,
-    logoLayout:
-      row.logo_offset_x === null ||
-      row.logo_offset_y === null ||
-      row.logo_width === null ||
-      row.logo_shadow === null
-        ? null
-        : {
-            x: row.logo_offset_x,
-            y: row.logo_offset_y,
-            width: row.logo_width,
-            shadow: row.logo_shadow,
-          },
+    logoLayout: toLogoLayout(
+      row.logo_offset_x,
+      row.logo_offset_y,
+      row.logo_width,
+      row.logo_shadow,
+    ),
+    ...(seriesLogoLayout ? { seriesLogoLayout } : {}),
     seriesTitle: row.series_title,
     seasonTitle: row.season_title,
     genres: row.genres ?? [],
@@ -291,6 +339,15 @@ export interface CatalogueRepository {
    */
   getItemKind(itemId: string): Promise<ItemKind | null>;
   getPrimaryFile(itemId: string): Promise<MediaFileRow | null>;
+  /**
+   * The file an item plays from: its own, or for an episode held inside
+   * another item's file (`media_file_episodes`), that file. Playback only —
+   * everything that manages files still asks `getPrimaryFile`, which never
+   * answers with a file the item does not own.
+   */
+  getPlayableFile(itemId: string): Promise<MediaFileRow | null>;
+  /** Whether a file holds the item, as its own whole file or as one of its parts. */
+  fileHoldsItem(fileId: string, itemId: string): Promise<boolean>;
   getFileById(fileId: string): Promise<MediaFileRow | null>;
   listStreams(mediaFileId: string): Promise<MediaStreamRow[]>;
   /**
@@ -362,11 +419,15 @@ export interface ProcessableTitleRow {
   /** Episode number within its season; null for a movie. */
   indexNumber: number | null;
   itemMissingSince: Date | null;
+  /** The title's names per interface language (TMDB's, kept by refresh). */
+  localizedTitles?: Record<string, string> | null;
 
   seriesId: string | null;
   seriesTitle: string | null;
   seriesSortTitle: string | null;
   seriesYear: number | null;
+  /** The series' other names (original, other languages, added), for search. */
+  seriesSearchNames?: string[];
   seasonId: string | null;
   seasonTitle: string | null;
   /**
@@ -711,12 +772,23 @@ export function createCatalogueRepository(
         "COALESCE(item.parent_index_number, 0), COALESCE(item.index_number, 0)",
       ),
 
+    // Besides the shown and original titles, the provider's names in other
+    // languages (localized_titles), so a title an administrator renamed is
+    // still found by the names people know it by, and the names an
+    // administrator added (search_aliases).
     searchItems: async (userId, searchQuery, limit) => {
       const pattern = `%${searchQuery.toLowerCase().replace(/[%_\\]/g, "\\$&")}%`;
       return selectItems(
         `item.kind IN ('movie', 'series', 'episode', 'book')
          AND ${mediaAvailableSql()}
-         AND (lower(item.title) LIKE $2 ESCAPE '\\' OR lower(COALESCE(item.original_title, '')) LIKE $2 ESCAPE '\\')
+         AND (lower(item.title) LIKE $2 ESCAPE '\\'
+              OR lower(COALESCE(item.original_title, '')) LIKE $2 ESCAPE '\\'
+              OR EXISTS (
+                SELECT 1 FROM jsonb_each_text(item.localized_titles) AS named(language, value)
+                WHERE lower(named.value) LIKE $2 ESCAPE '\\')
+              OR EXISTS (
+                SELECT 1 FROM unnest(item.search_aliases) AS alias(value)
+                WHERE lower(alias.value) LIKE $2 ESCAPE '\\'))
          AND ${LIBRARY_VISIBILITY_PREDICATE}`,
         [userId, pattern],
         // Prefix matches first, then alphabetical.
@@ -731,9 +803,12 @@ export function createCatalogueRepository(
         kind: string;
         title: string;
         original_title: string | null;
+        localized_titles: Record<string, string> | null;
+        search_aliases: string[] | null;
         series_title: string | null;
       }>(
         `SELECT item.id, item.kind, item.title, item.original_title,
+                item.localized_titles, item.search_aliases,
                 series.title AS series_title
          FROM items item
          LEFT JOIN items series ON series.id = item.series_id
@@ -750,6 +825,10 @@ export function createCatalogueRepository(
         kind: row.kind,
         title: row.title,
         originalTitle: row.original_title,
+        alternateTitles: [
+          ...Object.values(row.localized_titles ?? {}),
+          ...(row.search_aliases ?? []),
+        ].filter((value): value is string => typeof value === "string"),
         seriesTitle: row.series_title,
       }));
     },
@@ -786,6 +865,30 @@ export function createCatalogueRepository(
       );
       const row = rows[0];
       return row ? toMediaFileRow(row) : null;
+    },
+
+    getPlayableFile: async (itemId) => {
+      const rows = await query<Record<string, never>>(
+        `SELECT * FROM (${playableFileCandidatesSql(
+          `f.id, f.item_id, f.relative_path, f.container, f.size_bytes, f.mtime_ms,
+                f.fingerprint, f.duration_ms, f.bitrate_bps, f.is_primary, f.probe_state, f.missing_since`,
+        )}) candidate
+         ORDER BY ${PLAYABLE_FILE_ORDER}
+         LIMIT 1`,
+        [itemId],
+      );
+      const row = rows[0];
+      return row ? toMediaFileRow(row) : null;
+    },
+
+    fileHoldsItem: async (fileId, itemId) => {
+      const rows = await query<{ holds: boolean }>(
+        `SELECT EXISTS (SELECT 1 FROM media_file_episodes WHERE media_file_id = $1 AND item_id = $2)
+             OR (EXISTS (SELECT 1 FROM media_files WHERE id = $1 AND item_id = $2)
+                 AND NOT EXISTS (SELECT 1 FROM media_file_episodes WHERE media_file_id = $1)) AS holds`,
+        [fileId, itemId],
+      );
+      return rows[0]?.holds === true;
     },
 
     getFileById: async (fileId) => {
@@ -955,6 +1058,7 @@ export function createCatalogueRepository(
            item.library_id,
            item.kind,
            item.title,
+           item.localized_titles,
            item.sort_title,
            item.production_year,
            item.runtime_ms,
@@ -964,6 +1068,9 @@ export function createCatalogueRepository(
            series.title AS series_title,
            series.sort_title AS series_sort_title,
            series.production_year AS series_year,
+           series.original_title AS series_original_title,
+           series.localized_titles AS series_localized_titles,
+           series.search_aliases AS series_search_aliases,
            season.id AS season_id,
            season.title AS season_title,
            COALESCE(season.index_number, item.parent_index_number) AS season_number,
@@ -1084,6 +1191,8 @@ function toProcessableTitleRow(
     libraryId: row.library_id as string,
     kind: row.kind as "movie" | "episode",
     title: row.title as string,
+    localizedTitles:
+      (row.localized_titles as Record<string, string> | null) ?? null,
     sortTitle: row.sort_title as string,
     productionYear: numberOrNull(row.production_year),
     runtimeMs: textOrNull(row.runtime_ms),
@@ -1093,6 +1202,15 @@ function toProcessableTitleRow(
     seriesTitle: textOrNull(row.series_title),
     seriesSortTitle: textOrNull(row.series_sort_title),
     seriesYear: numberOrNull(row.series_year),
+    seriesSearchNames: row.series_id
+      ? otherSearchNames(
+          textOrNull(row.series_title),
+          textOrNull(row.series_original_title),
+          (row.series_localized_titles as Record<string, string> | null) ??
+            null,
+          (row.series_search_aliases as string[] | null) ?? null,
+        )
+      : [],
     seasonId: textOrNull(row.season_id),
     seasonTitle: textOrNull(row.season_title),
     seasonNumber: numberOrNull(row.season_number),

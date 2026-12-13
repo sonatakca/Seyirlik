@@ -6,6 +6,8 @@ import {
   isSearchShortcut,
   isSearchableQuery,
   isTypingTarget,
+  matchesSearchText,
+  matchesTitleQuery,
 } from "./searchModel";
 import type { MediaItem } from "./types";
 
@@ -85,5 +87,67 @@ describe("searchModel", () => {
     expect(isTypingTarget(document.createElement("textarea"))).toBe(true);
     expect(isTypingTarget(document.createElement("div"))).toBe(false);
     expect(isTypingTarget(null)).toBe(false);
+  });
+});
+
+describe("matchesTitleQuery", () => {
+  const wolf: MediaItem = {
+    Id: "wolf",
+    Name: "Kurt",
+    OriginalTitle: "The Wolf of Wall Street",
+    LocalizedTitles: { tr: "Para Avcısı", en: "The Wolf of Wall Street" },
+  };
+
+  it("matches the shown, original and translated names", () => {
+    expect(matchesTitleQuery(wolf, "kurt")).toBe(true);
+    expect(matchesTitleQuery(wolf, "Wall Street")).toBe(true);
+    expect(matchesTitleQuery(wolf, "para avcısı")).toBe(true);
+  });
+
+  it("folds Turkish letters and accents both ways", () => {
+    expect(matchesTitleQuery(wolf, "AVCISI")).toBe(true);
+    expect(matchesTitleQuery({ Id: "a", Name: "Amélie" }, "amelie")).toBe(true);
+    expect(
+      matchesTitleQuery(
+        { Id: "i", Name: "İstanbul Hatırası" },
+        "istanbul hatirasi",
+      ),
+    ).toBe(true);
+  });
+
+  it("does not match a name the title does not have", () => {
+    expect(matchesTitleQuery(wolf, "dune")).toBe(false);
+  });
+});
+
+describe("matchesSearchText", () => {
+  const dragon = [
+    "Ejderhanı Nasıl Eğitirsin",
+    "How to Train Your Dragon",
+    2010,
+  ];
+
+  it("finds a title by its original name, not only the shown one", () => {
+    expect(matchesSearchText("dragon", dragon)).toBe(true);
+    expect(matchesSearchText("Egi", dragon)).toBe(true);
+    expect(matchesSearchText("ejderhani", dragon)).toBe(true);
+  });
+
+  it("needs every typed word, from any of the values, in any order", () => {
+    expect(matchesSearchText("dragon 2010", dragon)).toBe(true);
+    expect(matchesSearchText("train dragon", dragon)).toBe(true);
+    expect(matchesSearchText("dragon 2019", dragon)).toBe(false);
+  });
+
+  it("reads punctuation as a space", () => {
+    expect(matchesSearchText("spider man", ["Spider-Man: No Way Home"])).toBe(
+      true,
+    );
+    expect(matchesSearchText("spider-man", ["Spider Man"])).toBe(true);
+  });
+
+  it("matches everything for a blank query and nothing from no values", () => {
+    expect(matchesSearchText("  ", [])).toBe(true);
+    expect(matchesSearchText("a", [null, undefined, ""])).toBe(false);
   });
 });

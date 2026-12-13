@@ -209,6 +209,31 @@ function megabytesToBytes(value: unknown): number | undefined {
   return mb === undefined ? undefined : Math.round(mb * 1024 * 1024);
 }
 
+/**
+ * A file name SABnzbd can write as it is.
+ *
+ * The name comes from the indexer's Content-Disposition, and release names
+ * such as `Film [02/80]` carry path separators. SABnzbd writes the upload
+ * under that name before it reads it, takes the slash for a folder, fails
+ * with "file not found", and leaves a job stuck at 0 bytes that never
+ * downloads. The job is still named by `nzbname`, so nothing else depends
+ * on this name.
+ */
+export function safeNzbFilename(
+  filename: string | undefined,
+  fallback: string,
+): string {
+  const cleaned = [...(filename ?? "")]
+    // Control characters too: Windows refuses them in a name.
+    .map((character) => (character.charCodeAt(0) < 32 ? "_" : character))
+    .join("")
+    .replace(/[\\/:*?"<>|]+/g, "_")
+    .replace(/^[.\s]+|[.\s]+$/g, "")
+    .slice(0, 180);
+  const base = cleaned || fallback;
+  return /\.nzb$/i.test(base) ? base : `${base}.nzb`;
+}
+
 export function createSabnzbdClient({
   baseUrl,
   apiKey,
@@ -452,7 +477,7 @@ export function createSabnzbdClient({
       form.set(
         "nzbfile",
         new Blob([submission.bytes as BlobPart], { type: "application/x-nzb" }),
-        submission.filename ?? `${submission.name}.nzb`,
+        safeNzbFilename(submission.filename, submission.name),
       );
       const payload = await call(
         {

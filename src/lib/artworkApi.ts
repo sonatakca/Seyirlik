@@ -36,6 +36,8 @@ export interface StoredArtwork {
   contentHash: string;
   width: number | null;
   height: number | null;
+  /** The point a crop keeps in view; null or absent means the centre. */
+  focus?: { x: number; y: number } | null;
 }
 
 export interface ArtworkOverview {
@@ -143,6 +145,35 @@ export async function setLogoLayout(
   await ownApiClient.request<{ layout: unknown }>(
     `/admin/items/${encodeURIComponent(itemId)}/logo-layout`,
     { method: "PUT", body: { layout } },
+  );
+}
+
+/**
+ * Replaces the names, besides the provider's, that search finds this title
+ * by. The server tidies them and answers with the list it kept.
+ */
+export async function setSearchNames(
+  itemId: string,
+  names: readonly string[],
+): Promise<string[]> {
+  const result = await ownApiClient.request<{ names: string[] }>(
+    `/admin/items/${encodeURIComponent(itemId)}/search-names`,
+    { method: "PUT", body: { names } },
+  );
+  return result.names;
+}
+
+/**
+ * Which part of the title's backdrop the heroes keep in view, or null for the
+ * picture's centre.
+ */
+export async function setBackdropFocus(
+  itemId: string,
+  focus: { x: number; y: number } | null,
+): Promise<void> {
+  await ownApiClient.request<{ focus: unknown }>(
+    `/admin/items/${encodeURIComponent(itemId)}/backdrop-focus`,
+    { method: "PUT", body: { focus } },
   );
 }
 

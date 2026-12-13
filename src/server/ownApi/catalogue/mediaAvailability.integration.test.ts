@@ -5,6 +5,7 @@ import { createDatabasePool } from "../database/databasePool";
 import { runMigrations } from "../database/migrationRunner";
 import { createCatalogueRepository } from "./catalogueRepository";
 import { createHomeRepository } from "./homeRepository";
+import { createMetadataRepository } from "../metadata/metadataRepository";
 import { createWantedRoutes } from "./wantedRoutes";
 import type { TmdbClient } from "../metadata/tmdbClient";
 import type { RouteContext, RouteDefinition } from "../api/router";
@@ -26,6 +27,7 @@ const databaseUrl = process.env.SEYIRLIK_TEST_DATABASE_URL;
       wanted: string;
     const catalogue = createCatalogueRepository(pool);
     const home = createHomeRepository(pool);
+    const metadata = createMetadataRepository(pool);
     async function item(title: string, kind = "movie", seriesId?: string) {
       const id = randomUUID();
       await pool.query(
@@ -105,6 +107,79 @@ const databaseUrl = process.env.SEYIRLIK_TEST_DATABASE_URL;
       expect(await catalogue.getItemsByIds(user, [wanted, missing])).toEqual(
         [],
       );
+    });
+    it("finds a renamed title by the provider's names in other languages", async () => {
+      const renamed = await item("Kurt");
+      await file(renamed);
+      await pool.query(
+        "UPDATE items SET original_title=$2, localized_titles=$3::jsonb WHERE id=$1",
+        [
+          renamed,
+          "The Wolf of Wall Street",
+          JSON.stringify({ tr: "Para Avcısı", en: "The Wolf of Wall Street" }),
+        ],
+      );
+      for (const typed of ["kurt", "para avc", "wolf of wall"]) {
+        expect(
+          (await catalogue.searchItems(user, typed, 10)).map((row) => row.id),
+        ).toContain(renamed);
+      }
+      const candidate = (await catalogue.listSearchCandidates(user, 100)).find(
+        (entry) => entry.id === renamed,
+      );
+      expect(candidate?.alternateTitles).toEqual(
+        expect.arrayContaining(["Para Avcısı", "The Wolf of Wall Street"]),
+      );
+    });
+    it("reads an episode's names in both languages, written over by a locked edit", async () => {
+      await metadata.applyTitleMetadata(episode, {
+        localizedTitles: {
+          en: "The Heirs of the Dragon",
+          tr: "Ejderha'nın Varisleri",
+        },
+        localizedOverviews: { en: "A tournament.", tr: "Bir turnuva." },
+      });
+      const [read] = await catalogue.getItemsByIds(user, [episode]);
+      expect(read).toMatchObject({
+        localizedTitles: {
+          en: "The Heirs of the Dragon",
+          tr: "Ejderha'nın Varisleri",
+        },
+        localizedOverviews: { en: "A tournament.", tr: "Bir turnuva." },
+      });
+
+      // An administrator's own title shows in every language; the overview,
+      // not locked, still follows the language.
+      await pool.query(
+        "UPDATE items SET locked_fields = ARRAY['title'] WHERE id=$1",
+        [episode],
+      );
+      const [locked] = await catalogue.getItemsByIds(user, [episode]);
+      expect(locked?.localizedTitles).toEqual({});
+      expect(locked?.localizedOverviews).toEqual({
+        en: "A tournament.",
+        tr: "Bir turnuva.",
+      });
+      await pool.query("UPDATE items SET locked_fields = '{}' WHERE id=$1", [
+        episode,
+      ]);
+    });
+    it("finds a title by a name an administrator added", async () => {
+      const pirates = await item("Karayip Korsanları: Salazar'ın İntikamı");
+      await file(pirates);
+      await metadata.setSearchAliases(pirates, ["Salazar's Revenge"]);
+      expect(
+        (await catalogue.searchItems(user, "salazar's rev", 10)).map(
+          (row) => row.id,
+        ),
+      ).toContain(pirates);
+      const candidate = (await catalogue.listSearchCandidates(user, 100)).find(
+        (entry) => entry.id === pirates,
+      );
+      expect(candidate?.alternateTitles).toContain("Salazar's Revenge");
+      expect(
+        (await catalogue.getItemsByIds(user, [pirates]))[0]?.searchAliases,
+      ).toEqual(["Salazar's Revenge"]);
     });
     it("does not let a succeeded processing job stand in for files that are gone", async () => {
       const fileId = (

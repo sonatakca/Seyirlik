@@ -9,6 +9,7 @@
 
 import type { PlaybackDiagnostics } from "./playback-planner/types";
 import type { MediaQualityManifest } from "../renditions/contracts";
+import type { ImageFocus } from "./imageFocus";
 
 export interface MediaUser {
   Id: string;
@@ -170,6 +171,19 @@ export interface MediaItem {
   Path?: string;
   SortName?: string;
   OriginalTitle?: string;
+  /**
+   * The provider's name per language, keyed by ISO 639-1. A film or series is
+   * never shown by it; search also matches it after the title was renamed. An
+   * episode is shown by the one in the interface language, `Name` otherwise.
+   */
+  LocalizedTitles?: Record<string, string>;
+  /** An episode's overview per language, `Overview` otherwise. */
+  LocalizedOverviews?: Record<string, string>;
+  /**
+   * Names an administrator added so search finds the title by them too, such
+   * as a release title the provider does not list. Never shown as the title.
+   */
+  SearchAliases?: string[];
   Type?: string;
   MediaType?: string;
   ExtraType?: string;
@@ -190,14 +204,19 @@ export interface MediaItem {
    * Absent means never adjusted, which draws the card as it always was.
    */
   LogoLayout?: { x: number; y: number; width: number; shadow: number } | null;
+  /** An episode's series placement, for cards that draw the series poster. */
+  SeriesLogoLayout?: { x: number; y: number; width: number; shadow: number };
   OfficialRating?: string;
   CommunityRating?: number;
   RunTimeTicks?: number;
   Chapters?: MediaChapter[];
   ImageTags?: MediaImageTags;
   BackdropImageTags?: string[];
+  /** The point of the first backdrop a crop keeps in view, when one is set. */
+  BackdropFocus?: ImageFocus;
   ParentBackdropItemId?: string;
   ParentBackdropImageTags?: string[];
+  ParentBackdropFocus?: ImageFocus;
   SeriesName?: string;
   SeasonName?: string;
   IndexNumber?: number;
@@ -210,6 +229,24 @@ export interface MediaItem {
   SeriesPrimaryImageTag?: string;
   SeasonId?: string;
   ParentId?: string;
+  /** Present when this episode plays from a file that holds several. */
+  PlayAs?: {
+    MediaFileId: string;
+    StartSeconds?: number;
+    EndSeconds?: number;
+  };
+  /** Every episode in that file, in playing order. */
+  FileParts?: MediaFilePart[];
+}
+
+/** One episode of a file that holds several; times are on the file's clock. */
+export interface MediaFilePart {
+  Id: string;
+  Name: string;
+  IndexNumber?: number;
+  ParentIndexNumber?: number;
+  StartSeconds?: number;
+  EndSeconds?: number;
 }
 
 export interface MediaLibrary extends MediaItem {

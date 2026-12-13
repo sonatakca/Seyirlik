@@ -28,7 +28,7 @@ import type {
 } from "./importState";
 
 export interface ImportTarget {
-  readonly kind: "movie" | "season" | "episode";
+  readonly kind: "movie" | "series" | "season" | "episode";
   readonly itemId?: string;
   readonly title: string;
   readonly year?: number;
@@ -50,6 +50,8 @@ export interface CreateImportInput {
    * overwrite a film because a name matched.
    */
   readonly isUpgrade?: boolean;
+  /** The machine whose disk holds the source; the import runs there. */
+  readonly machine?: string;
 }
 
 export interface ImportRecord {
@@ -80,6 +82,8 @@ export interface ImportRecord {
   readonly failureDetail?: string;
   readonly retryAfterMs?: number;
   readonly committedAtMs?: number;
+  /** The machine whose disk holds the source; absent before the pool. */
+  readonly machine?: string;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
 }
@@ -205,8 +209,12 @@ export interface ImportRepository extends ImportStore {
   ): Promise<ImportFileRecord[]>;
   list(limit?: number): Promise<ImportRecord[]>;
   listActive(): Promise<ImportRecord[]>;
-  /** Rows whose filesystem outcome is unknown and must be read. */
-  listUncertain(): Promise<ImportRecord[]>;
+  /**
+   * Rows whose filesystem outcome is unknown and must be read. Given a
+   * machine, only the ones whose source is on its disk, and the ones from
+   * before machines were told apart.
+   */
+  listUncertain(machine?: string): Promise<ImportRecord[]>;
   /** The newest import of this acquisition's download, if there is one. */
   latestForAcquisition(acquisitionId: string): Promise<ImportRecord | null>;
   /** Which of these acquisitions already have an import, in any state. */
@@ -259,6 +267,7 @@ interface Row {
   committed_at: Date | null;
   created_at: Date;
   updated_at: Date;
+  machine?: string | null;
 }
 
 interface FileRow {
@@ -282,7 +291,7 @@ const COLUMNS = `id, acquisition_id, idempotency_key, state, strategy,
   target_kind, target_title, target_year, target_season, target_episode,
   target_item_id, source_root, library_root,
   source_relative, is_upgrade, attempt, failure_class, failure_detail, retry_after,
-  committed_at, created_at, updated_at`;
+  committed_at, created_at, updated_at, machine`;
 
 const FILE_COLUMNS = `id, import_id, role, source_relative,
   destination_relative, destination_key, state, strategy, size_bytes,
@@ -319,6 +328,7 @@ function toRecord(row: Row): ImportRecord {
     ...(row.failure_detail ? { failureDetail: row.failure_detail } : {}),
     ...(row.retry_after ? { retryAfterMs: row.retry_after.getTime() } : {}),
     ...(row.committed_at ? { committedAtMs: row.committed_at.getTime() } : {}),
+    ...(row.machine ? { machine: row.machine } : {}),
     createdAtMs: row.created_at.getTime(),
     updatedAtMs: row.updated_at.getTime(),
   };
@@ -393,8 +403,9 @@ export function createImportRepository(pool: DatabasePool): ImportRepository {
         `INSERT INTO imports
            (id, acquisition_id, target_kind, target_item_id, target_title,
             target_year, target_season, target_episode, source_root,
-            library_root, source_relative, state, idempotency_key, is_upgrade)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'planned',$12,$13)
+            library_root, source_relative, state, idempotency_key, is_upgrade,
+            machine)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'planned',$12,$13,$14)
          RETURNING ${COLUMNS}`,
         [
           id,
@@ -410,6 +421,7 @@ export function createImportRepository(pool: DatabasePool): ImportRepository {
           input.sourceRelative,
           idempotencyKey,
           input.isUpgrade ?? false,
+          input.machine?.trim() || null,
         ],
       );
       await recordEvent(id, null, "", "planned", null, "Import planned.");
@@ -630,11 +642,13 @@ export function createImportRepository(pool: DatabasePool): ImportRepository {
       return new Set(result.rows.map((row) => row.acquisition_id));
     },
 
-    async listUncertain() {
+    async listUncertain(machine) {
       const result = await pool.query<Row>(
         `SELECT ${COLUMNS} FROM imports
           WHERE state IN ('committing','uncertain')
+            AND ($1::text IS NULL OR machine IS NULL OR machine = $1::text)
           ORDER BY created_at`,
+        [machine?.trim() || null],
       );
       return result.rows.map(toRecord);
     },

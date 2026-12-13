@@ -58,6 +58,18 @@ export interface WorkerOptions {
    * care about resources is unaffected.
    */
   lanes?: WorkerLane[];
+  /**
+   * The machine this process works for (`SEYIRLIK_WORKER_NAME`). It may claim
+   * rows pinned to it and unpinned ones; without it, unpinned ones only.
+   */
+  machine?: string;
+  /** Types pinned to `machine` once claimed; see `MACHINE_STICKY_JOB_TYPES`. */
+  stickyJobTypes?: readonly string[];
+  /** This machine's rank and what it is ranked for; see `ClaimFilter`. */
+  placement?: Pick<
+    ClaimFilter,
+    "rank" | "rankedEncodeJobTypes" | "rankedDownloadJobTypes"
+  >;
   logger?: {
     info(event: string, context: Record<string, unknown>): void;
     error?(event: string, context: Record<string, unknown>): void;
@@ -139,6 +151,9 @@ export function createWorker({
   leaseMs = DEFAULT_LEASE_MS,
   pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
   lanes = SINGLE_LANE,
+  machine,
+  stickyJobTypes = [],
+  placement,
   logger,
 }: WorkerOptions) {
   const leaseOwner = `${process.pid}-${randomUUID().slice(0, 8)}`;
@@ -189,6 +204,7 @@ export function createWorker({
           Object.prototype.hasOwnProperty.call(handlers, type) &&
           !excluded.has(type),
       ),
+      ...(machine ? { machine, stickyJobTypes, ...placement } : {}),
     };
   }
   /*
@@ -398,6 +414,7 @@ export function createWorker({
 
   return {
     leaseOwner,
+    machine: machine ?? null,
 
     start(): void {
       if (running) return;

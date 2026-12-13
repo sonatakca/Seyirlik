@@ -1,0 +1,904 @@
+/*
+ * Sahne: the picture stands in a room and the controls stand in the room
+ * beside it, never on it. The picture's own layer is moved by the player
+ * (transform and clip only); this file places the furniture around it.
+ */
+.sahne {
+  --sahne-move: 0.72s cubic-bezier(0.16, 1, 0.3, 1);
+  --sahne-fade: 0.3s linear;
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+  font-weight: 600;
+}
+
+.sahne-caps {
+  font-size: 0.6875rem;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  line-height: 1.15;
+  text-transform: uppercase;
+  color: rgba(226, 232, 240, 0.52);
+}
+
+/*
+ * The light: the title's artwork, tiny and blurred, under the picture (the
+ * player renders it beneath the picture layer), fading out before its edge.
+ */
+.sahne-glow {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  width: 48px;
+  height: 20px;
+  object-fit: cover;
+  transform-origin: 0 0;
+  pointer-events: none;
+  filter: blur(12px) saturate(1.6);
+  -webkit-mask-image: radial-gradient(
+    ellipse 50% 50% at 50% 50%,
+    #000 34%,
+    rgba(0, 0, 0, 0.5) 62%,
+    transparent 100%
+  );
+  mask-image: radial-gradient(
+    ellipse 50% 50% at 50% 50%,
+    #000 34%,
+    rgba(0, 0, 0, 0.5) 62%,
+    transparent 100%
+  );
+  opacity: 0;
+  transition:
+    transform 0.72s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.9s linear;
+}
+.sahne-glow[data-sahne-glow="controls"] {
+  opacity: 0.4;
+}
+.sahne-glow[data-sahne-glow="lobby"] {
+  opacity: 0.46;
+}
+
+/* The picture's corners, rounded by covering them in the room's colour, so
+   the video itself is never clipped or masked. */
+.sahne-corners {
+  position: absolute;
+  z-index: 13;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.3s linear;
+}
+.sahne-corners[data-shown] {
+  opacity: 1;
+}
+.sahne-corners i {
+  position: absolute;
+  width: var(--sahne-r);
+  height: var(--sahne-r);
+}
+.sahne-corners i:nth-child(1) {
+  left: 0;
+  top: 0;
+  background: radial-gradient(circle at 100% 100%, transparent calc(var(--sahne-r) - 0.6px), #050607 var(--sahne-r));
+}
+.sahne-corners i:nth-child(2) {
+  right: 0;
+  top: 0;
+  background: radial-gradient(circle at 0 100%, transparent calc(var(--sahne-r) - 0.6px), #050607 var(--sahne-r));
+}
+.sahne-corners i:nth-child(3) {
+  left: 0;
+  bottom: 0;
+  background: radial-gradient(circle at 100% 0, transparent calc(var(--sahne-r) - 0.6px), #050607 var(--sahne-r));
+}
+.sahne-corners i:nth-child(4) {
+  right: 0;
+  bottom: 0;
+  background: radial-gradient(circle at 0 0, transparent calc(var(--sahne-r) - 0.6px), #050607 var(--sahne-r));
+}
+
+/* Everything that stands in the room. */
+.sahne-ui {
+  opacity: 0;
+  transition:
+    opacity var(--sahne-fade),
+    transform 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.sahne-ui[data-sahne-shown] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.sahne-icon {
+  color: rgba(248, 250, 252, 0.82);
+  transition:
+    background-color 0.2s,
+    color 0.2s,
+    transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.sahne-icon:hover,
+.sahne-icon[aria-pressed="true"] {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+.sahne-icon:active {
+  transform: scale(0.94);
+}
+.sahne-icon:focus-visible,
+.sahne-play:focus-visible,
+.sahne-pill:focus-visible,
+.sahne-clock:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* The bar above the picture. */
+.sahne-top {
+  position: absolute;
+  /* Above the lobby, so the panels the bar opens (the party, details) are
+     never covered by the lobby's own columns. */
+  z-index: 3;
+  top: 0;
+  left: var(--sahne-g);
+  right: var(--sahne-g);
+  height: 72px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  transform: translateY(-8px);
+}
+.sahne-top[data-sahne-shown] {
+  transform: none;
+}
+.sahne-where {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 18px;
+  overflow: hidden;
+}
+.sahne-top-logo {
+  min-width: 0;
+  flex-shrink: 1;
+  height: 34px;
+  width: auto;
+  max-width: min(16rem, 30vw);
+  object-fit: contain;
+  object-position: left;
+  filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.7));
+}
+.sahne-top-title {
+  margin: 0;
+  max-width: min(18rem, 34vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 1rem;
+  font-weight: 800;
+}
+.sahne-top-episode {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin: 0;
+}
+.sahne-top-episode b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+.sahne[data-sahne-mode="lobby"] .sahne-where {
+  opacity: 0;
+  transition: opacity var(--sahne-fade);
+}
+.sahne-where {
+  transition: opacity var(--sahne-fade);
+}
+.sahne-top-actions {
+  flex: none;
+  margin-left: auto;
+  margin-right: -10px;
+  display: flex;
+  align-items: center;
+}
+
+/* The deck: the picture's base, exactly as wide as the picture. */
+.sahne-deck {
+  position: absolute;
+  z-index: 2;
+  left: var(--sahne-ux);
+  top: calc(var(--sahne-uy) + var(--sahne-uh) + 10px);
+  width: var(--sahne-uw);
+  transition:
+    opacity var(--sahne-fade),
+    left var(--sahne-move),
+    top var(--sahne-move),
+    width var(--sahne-move);
+}
+.sahne-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 4px -10px 0;
+}
+.sahne-play {
+  display: grid;
+  width: 52px;
+  height: 52px;
+  flex: none;
+  place-items: center;
+  margin-right: 6px;
+  border-radius: 9999px;
+  background: #fff;
+  color: #08090a;
+  transition:
+    transform 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 0.2s;
+}
+.sahne-play:hover {
+  transform: scale(1.06);
+}
+.sahne-play:active {
+  transform: scale(0.95);
+}
+.sahne-clock {
+  margin-left: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sahne-clock:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+.sahne-clock b {
+  font-weight: 800;
+}
+.sahne-clock span,
+.sahne-ends {
+  color: rgba(226, 232, 240, 0.52);
+}
+.sahne-ends {
+  margin-left: 6px;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sahne-row-end {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+.sahne-row > * {
+  flex-shrink: 0;
+}
+/* What did not fit the deck, by name, above the more button. */
+.sahne-more {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: 70;
+  display: grid;
+  min-width: 15rem;
+  gap: 2px;
+  padding: 6px;
+  border-radius: 16px;
+  background: rgba(18, 18, 20, 0.96);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 24px 70px rgba(0, 0, 0, 0.6);
+  animation: sahne-drop 0.26s cubic-bezier(0.61, 1, 0.88, 1) both;
+  cursor: default;
+}
+.sahne-more-row {
+  display: flex;
+  height: 40px;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+  border-radius: 10px;
+  color: rgba(248, 250, 252, 0.86);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  text-align: left;
+  white-space: nowrap;
+  transition: background-color 0.15s;
+}
+.sahne-more-row:hover,
+.sahne-more-row[aria-pressed="true"] {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+.sahne-more-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.sahne-more-row--icon {
+  width: 40px;
+  flex: none;
+  justify-content: center;
+  padding: 0;
+}
+.sahne-more-volume {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 12px;
+}
+.sahne-more-slider {
+  display: block;
+  flex: 1;
+  height: 6px;
+  cursor: pointer;
+}
+.sahne-pill {
+  display: inline-flex;
+  height: 40px;
+  align-items: center;
+  gap: 8px;
+  margin-right: 6px;
+  padding: 0 16px 0 13px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  font-size: 0.8125rem;
+  font-weight: 800;
+  white-space: nowrap;
+  transition:
+    background-color 0.2s,
+    color 0.2s,
+    transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.sahne-pill:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+.sahne-pill:active {
+  transform: scale(0.97);
+}
+.sahne-pill--on {
+  background: #fff;
+  color: #08090a;
+  box-shadow: none;
+}
+.sahne-pill--on:hover {
+  background: #fff;
+}
+
+/* The lobby: the title's details beside the picture, the choices under it. */
+.sahne-lobby {
+  opacity: 0;
+  transform: translateY(14px);
+  transition:
+    opacity 0.25s linear,
+    transform 0.7s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.sahne-lobby[data-sahne-shown] {
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+  transition-delay: 0.12s;
+  cursor: default;
+}
+.sahne-info {
+  position: absolute;
+  left: calc(var(--sahne-lx) + var(--sahne-lw) + 2.75rem);
+  right: var(--sahne-g);
+  top: var(--sahne-ly);
+  bottom: calc(100% - var(--sahne-ly) - var(--sahne-lh) - 84px);
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  /* On a short or narrow window the details may be taller than their
+     column: they fade out at its foot instead of being cut mid-line. */
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(180deg, #000 calc(100% - 28px), transparent);
+}
+.sahne-info-body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+/* A new title's details rise into place, one after another. */
+.sahne-info-body > * {
+  animation: sahne-rise 0.55s cubic-bezier(0.61, 1, 0.88, 1) both;
+}
+.sahne-info-body > :nth-child(2) {
+  animation-delay: 0.06s;
+}
+.sahne-info-body > :nth-child(3) {
+  animation-delay: 0.12s;
+}
+.sahne-info-body > :nth-child(4) {
+  animation-delay: 0.18s;
+}
+@keyframes sahne-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+.sahne-info-logo {
+  height: clamp(56px, 9vh, 92px);
+  width: auto;
+  max-width: 100%;
+  align-self: flex-start;
+  object-fit: contain;
+  object-position: left;
+  filter: drop-shadow(0 10px 28px rgba(0, 0, 0, 0.75));
+}
+.sahne-info-title {
+  margin: 0;
+  font-size: clamp(1.5rem, 2.4vw, 2.25rem);
+  font-weight: 900;
+  font-stretch: 78%;
+  line-height: 1;
+}
+.sahne-facts {
+  margin: 16px 0 0;
+  color: rgba(226, 232, 240, 0.72);
+  font-size: 0.8125rem;
+}
+.sahne-facts span + span::before {
+  content: "·";
+  margin: 0 0.5em;
+  color: rgba(226, 232, 240, 0.52);
+}
+.sahne-now {
+  margin-top: 22px;
+}
+.sahne-now h1 {
+  margin: 5px 0 0;
+  font-size: clamp(1.5rem, 2.2vw, 2rem);
+  font-weight: 900;
+  font-stretch: 78%;
+  line-height: 1.05;
+}
+.sahne-overview {
+  display: -webkit-box;
+  max-width: 46ch;
+  margin: 14px 0 0;
+  overflow: hidden;
+  color: rgba(226, 232, 240, 0.72);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.5;
+  text-wrap: pretty;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+/* The row under the lobby: the season, or the collection, as stills. */
+.sahne-strip {
+  position: absolute;
+  left: var(--sahne-lx);
+  right: 0;
+  top: calc(var(--sahne-ly) + var(--sahne-lh) + 104px);
+}
+.sahne-strip > .sahne-caps {
+  display: block;
+  margin-bottom: 10px;
+}
+.sahne-strip-row {
+  display: flex;
+  gap: 6px;
+  margin-left: -8px;
+  padding: 2px var(--sahne-g) 6px 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-behavior: smooth;
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 96px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 96px), transparent);
+}
+.sahne-strip-row::-webkit-scrollbar {
+  display: none;
+}
+.sahne-card {
+  display: grid;
+  flex: none;
+  width: 252px;
+  gap: 2px;
+  padding: 8px;
+  border-radius: 16px;
+  text-align: left;
+  transition: background-color 0.2s;
+}
+.sahne-card--now {
+  background: rgba(255, 255, 255, 0.1);
+}
+.sahne-card:disabled {
+  cursor: default;
+}
+.sahne-card-still {
+  display: block;
+  margin-bottom: 8px;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.065);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12);
+  transition:
+    box-shadow 0.2s,
+    transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.sahne-card-still img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.sahne-card:not(:disabled):hover .sahne-card-still {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.28);
+  transform: translateY(-2px);
+}
+
+.sahne-card-meta {
+  color: rgba(226, 232, 240, 0.52);
+  font-size: 0.6875rem;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.sahne-card--now .sahne-card-meta {
+  color: rgba(226, 232, 240, 0.72);
+}
+.sahne-card-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+.sahne-card:focus-visible {
+  outline: none;
+}
+.sahne-card:focus-visible .sahne-card-still {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+@media (max-height: 680px) {
+  .sahne-overview {
+    -webkit-line-clamp: 2;
+  }
+}
+@media (max-width: 900px) {
+  .sahne-ends,
+  .sahne-top-episode {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sahne,
+  .sahne * {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* ---------- The party ---------- */
+
+/* The people, beside the top buttons: a disc each, overlapping, rimmed in
+   the room's colour so they read as separate. */
+.sahne-party {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 44px;
+  margin-right: 12px;
+  padding-left: 8px;
+}
+.sahne-disc {
+  position: relative;
+  display: grid;
+  flex: none;
+  margin-left: -8px;
+  border-radius: 9999px;
+  transition: transform 0.5s cubic-bezier(0.37, 0, 0.63, 1);
+}
+.sahne-disc-face {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 9999px;
+  background: var(--c);
+  color: var(--ink-on, #0a0b0c);
+  box-shadow: 0 0 0 2px #050607, 0 4px 10px rgba(0, 0, 0, 0.45);
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 1;
+}
+.sahne-disc-veil {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: #050607;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.4s cubic-bezier(0.37, 0, 0.63, 1);
+}
+.sahne-disc-ring {
+  position: absolute;
+  inset: -6px;
+  width: 42px;
+  height: 42px;
+  pointer-events: none;
+  animation: sahne-in 0.3s cubic-bezier(0.61, 1, 0.88, 1) both;
+}
+.sahne-spin {
+  transform-origin: 50% 50%;
+  animation: sahne-turn 1.1s linear infinite;
+}
+@keyframes sahne-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes sahne-in {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
+/* Waiting for someone: the others step back. */
+.sahne-party[data-waiting] .sahne-disc:not([data-waiting]) .sahne-disc-veil {
+  opacity: 0.55;
+}
+/* A lost connection: the stack comes a little apart and dims until it is back. */
+.sahne-party[data-connection="reconnecting"] .sahne-disc {
+  transform: translateX(var(--spread));
+}
+.sahne-party[data-connection="reconnecting"] .sahne-disc-veil {
+  opacity: 0.45;
+}
+/* Joining: three dots step in turn, then grow into the people. */
+.sahne-party-dots {
+  display: flex;
+  gap: 6px;
+  margin-right: 4px;
+}
+.sahne-party-dots i {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--c);
+  animation: sahne-step 0.76s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+}
+.sahne-party-dots i:nth-child(2) {
+  animation-delay: 0.14s;
+}
+.sahne-party-dots i:nth-child(3) {
+  animation-delay: 0.28s;
+}
+@keyframes sahne-step {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-5px);
+  }
+}
+/* The line under the stack. */
+.sahne-party-caption {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: -8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: sahne-drop 0.34s cubic-bezier(0.61, 1, 0.88, 1) both;
+}
+.sahne-party-caption--caps {
+  right: auto;
+  left: 50%;
+  translate: -50% 0;
+  font-size: 0.6875rem;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(226, 232, 240, 0.72);
+}
+.sahne-party-caption--note {
+  height: 40px;
+  padding: 0 16px 0 5px;
+  border-radius: 9999px;
+  background: rgba(12, 13, 14, 0.86);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 14px 40px rgba(0, 0, 0, 0.55);
+  font-size: 0.84375rem;
+  font-weight: 700;
+}
+.sahne-party-caption--note:not(:has(.sahne-disc-face)) {
+  padding-left: 16px;
+}
+.sahne-party-caption .sahne-disc-face {
+  box-shadow: none;
+}
+@keyframes sahne-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.96);
+  }
+}
+
+/* Someone else's pause or play, in the middle of the picture, signed. */
+.sahne-party-badge {
+  position: absolute;
+  width: 96px;
+  height: 96px;
+  margin: -48px 0 0 -48px;
+  pointer-events: none;
+  animation: sahne-badge 1.5s cubic-bezier(0.37, 0, 0.63, 1) both;
+}
+.sahne-party-badge-glyph {
+  display: grid;
+  width: 96px;
+  height: 96px;
+  place-items: center;
+  border-radius: 9999px;
+  background: rgba(12, 13, 14, 0.62);
+  color: #fff;
+}
+.sahne-party-badge-who {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  border-radius: 9999px;
+  box-shadow: 0 0 0 3px rgba(12, 13, 14, 0.9);
+}
+.sahne-party-badge-who .sahne-disc-face {
+  box-shadow: none;
+}
+@keyframes sahne-badge {
+  0% {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+  16% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  78% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+}
+
+/* Someone's jump on the seek bar. */
+.sahne-jump {
+  position: absolute;
+  /* Over the seek bar, never under its fill. */
+  z-index: 3;
+  left: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  transition: opacity 0.3s linear;
+}
+/* It lives on the seek bar; if the controls go, it goes with them. */
+.sahne[data-sahne-mode="full"] .sahne-jump {
+  opacity: 0;
+}
+.sahne-jump-trail {
+  position: absolute;
+  top: -3px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--c);
+}
+/* Where it started and where it lands: a thin upright tick each, kept within
+   the bar's own reach so nothing stands out of the player. */
+.sahne-jump-end {
+  position: absolute;
+  top: -6px;
+  width: 3px;
+  height: 12px;
+  margin-left: -1.5px;
+  border-radius: 9999px;
+  background: var(--c);
+  box-shadow: 0 0 0 1.5px #050607;
+}
+.sahne-jump-tag {
+  position: absolute;
+  left: 0;
+  bottom: 12px;
+  padding: 3px 8px;
+  border-radius: 9999px;
+  background: var(--c);
+  color: var(--ink-on, #0a0b0c);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5);
+  font-size: 0.6875rem;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Out of step with the party: a card over the dimmed picture, one way back. */
+.sahne-party-dim {
+  position: absolute;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  animation: sahne-fade 0.42s cubic-bezier(0.37, 0, 0.63, 1) both;
+}
+.sahne-party-card {
+  position: absolute;
+  display: grid;
+  width: min(26rem, calc(100vw - 2rem));
+  justify-items: center;
+  gap: 12px;
+  padding: 26px 30px 24px;
+  border-radius: 16px;
+  background: rgba(12, 13, 14, 0.9);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 24px 70px rgba(0, 0, 0, 0.6);
+  text-align: center;
+  translate: -50% -50%;
+  pointer-events: auto;
+  cursor: default;
+  animation: sahne-card 0.38s cubic-bezier(0.61, 1, 0.88, 1) both;
+}
+.sahne-party-card-people {
+  display: flex;
+  padding-left: 10px;
+}
+.sahne-party-card-people .sahne-disc-face {
+  margin-left: -10px;
+  box-shadow: 0 0 0 3px rgba(12, 13, 14, 0.95);
+}
+.sahne-party-card h2 {
+  margin: 4px 0 0;
+  font-size: 1.125rem;
+  font-weight: 900;
+}
+.sahne-party-card p {
+  margin: 0;
+  color: rgba(226, 232, 240, 0.72);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+.sahne-party-card button {
+  height: 42px;
+  margin-top: 6px;
+  padding: 0 22px;
+  border-radius: 9999px;
+  background: #fff;
+  color: #08090a;
+  font-size: 0.875rem;
+  font-weight: 800;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.sahne-party-card button:hover {
+  transform: scale(1.03);
+}
+.sahne-party-card button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+@keyframes sahne-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes sahne-card {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.94);
+  }
+}
