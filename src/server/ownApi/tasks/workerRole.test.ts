@@ -10,10 +10,14 @@ import {
   DEFAULT_MEDIA_CONCURRENCY,
   HEAVY_JOB_TYPES,
   LONG_JOB_TYPES,
+  MACHINE_STICKY_JOB_TYPES,
+  ownsDownloads,
   ownsLibrary,
   ownsProcessing,
   parseMediaConcurrency,
+  parseWorkerCapabilities,
   parseWorkerRole,
+  perMachineDedupeKey,
   workerLanes,
 } from "./workerRole";
 import type { WorkerLane } from "./worker";
@@ -248,5 +252,122 @@ describe("worker roles", () => {
     expect(ownsProcessing(false, "all")).toBe(false);
     expect(ownsLibrary(true, "heavy")).toBe(false);
     expect(ownsLibrary(true, "light")).toBe(true);
+  });
+});
+
+describe("worker capabilities", () => {
+  it("defaults to the role's set and refuses an unknown or empty one", () => {
+    expect(parseWorkerCapabilities(undefined, "light")).toEqual(["library"]);
+    expect(parseWorkerCapabilities("", "heavy")).toEqual([
+      "downloads",
+      "encode",
+      "trickplay",
+      "transcribe",
+    ]);
+    // Canonical order, whatever the spelling.
+    expect(parseWorkerCapabilities(" Encode , library", "light")).toEqual([
+      "library",
+      "encode",
+    ]);
+    expect(() => parseWorkerCapabilities("encode,gpu", "all")).toThrow(
+      /unknown capability "gpu"/,
+    );
+    expect(() => parseWorkerCapabilities(" , ", "all")).toThrow(
+      /names no capability/,
+    );
+  });
+
+  it("runs exactly the role's lanes when a set is a role", () => {
+    expect(workerLanes(parseWorkerCapabilities("library", "all"), [])).toEqual(
+      workerLanes("light", []),
+    );
+    expect(
+      workerLanes(
+        parseWorkerCapabilities("downloads,encode,trickplay,transcribe", "all"),
+        [],
+      ),
+    ).toEqual(workerLanes("heavy", []));
+    expect(
+      workerLanes(
+        parseWorkerCapabilities(
+          "library,downloads,encode,trickplay,transcribe",
+          "light",
+        ),
+        [],
+      ),
+    ).toEqual(workerLanes("all", []));
+  });
+
+  it("gives the always-on server everything but transcription", () => {
+    const server = workerLanes(
+      parseWorkerCapabilities("library,downloads,encode,trickplay", "light"),
+      [],
+    );
+    expect(claimingLane(server, JOB_TYPES.mediaProcess)).toBe("media");
+    expect(claimingLane(server, JOB_TYPES.trickplayGenerate)).toBe("trickplay");
+    expect(claimingLane(server, ACQUISITION_JOB_TYPES.submit)).toBe("library");
+    expect(claimingLane(server, IMPORT_JOB_TYPES.run)).toBe("library");
+    expect(claimingLane(server, IMPORT_JOB_TYPES.process)).toBe("library");
+    expect(claimingLane(server, GARBAGE_JOB_TYPES.collect)).toBe("library");
+    expect(claimingLane(server, JOB_TYPES.libraryScan)).toBe("library");
+    expect(claimingLane(server, SUBTITLE_ANALYSIS_JOB_TYPE)).toBeNull();
+    expect(server.some((lane) => lane.name === "quick")).toBe(true);
+  });
+
+  it("gives a silent encoder no downloads and none of the library", () => {
+    const mac = workerLanes(
+      parseWorkerCapabilities("encode,trickplay,transcribe", "light"),
+      [],
+    );
+    expect(claimingLane(mac, JOB_TYPES.mediaProcess)).toBe("media");
+    expect(claimingLane(mac, SUBTITLE_ANALYSIS_JOB_TYPE)).toBe("analysis");
+    expect(claimingLane(mac, IMPORT_JOB_TYPES.process)).toBe("downloads");
+    expect(claimingLane(mac, GARBAGE_JOB_TYPES.collect)).toBe("downloads");
+    for (const type of [
+      ...Object.values(ACQUISITION_JOB_TYPES),
+      IMPORT_JOB_TYPES.run,
+      IMPORT_JOB_TYPES.handoff,
+      JOB_TYPES.libraryScan,
+      "some.type-added-later",
+    ]) {
+      expect(claimingLane(mac, type)).toBeNull();
+    }
+  });
+
+  it("claims nothing it has no capability for, for every known type", () => {
+    for (const capability of [
+      "library",
+      "downloads",
+      "encode",
+      "trickplay",
+      "transcribe",
+    ] as const) {
+      const lanes = workerLanes([capability], []);
+      for (const type of EVERY_TYPE) {
+        const lane = claimingLane(lanes, type);
+        if (lane === null) continue;
+        if (capability === "library") {
+          expect(HEAVY_JOB_TYPES).not.toContain(type);
+        } else {
+          expect(HEAVY_JOB_TYPES).toContain(type);
+        }
+      }
+    }
+  });
+
+  it("answers ownership from capabilities as it did from roles", () => {
+    expect(ownsProcessing(true, ["library", "encode"])).toBe(true);
+    expect(ownsProcessing(true, ["downloads"])).toBe(false);
+    expect(ownsDownloads(true, ["downloads"])).toBe(true);
+    expect(ownsDownloads(true, "light")).toBe(false);
+    expect(ownsDownloads(true, "heavy")).toBe(true);
+    expect(ownsLibrary(true, ["encode"])).toBe(false);
+  });
+
+  it("pins encodes to their machine and keys housekeeping per machine", () => {
+    expect(MACHINE_STICKY_JOB_TYPES).toEqual([JOB_TYPES.mediaProcess]);
+    expect(perMachineDedupeKey(GARBAGE_JOB_TYPES.collect, "MSI")).toBe(
+      "storage.collect@MSI",
+    );
   });
 });

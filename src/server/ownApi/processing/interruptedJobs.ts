@@ -53,6 +53,11 @@ export interface ReconcileInterruptedJobsInput {
    * which is the cautious direction.
    */
   identity?: VolumeIdentity | null;
+  /**
+   * The machine this process works for. Only its own interrupted jobs are
+   * reconciled: on a pool, another machine's `running` row is live work.
+   */
+  machine?: string;
 }
 
 export interface InterruptedJobOutcome {
@@ -122,8 +127,10 @@ export async function reconcileInterruptedJobs({
   storageAvailable,
   requeue,
   identity = null,
+  machine,
 }: ReconcileInterruptedJobsInput): Promise<ReconcileInterruptedJobsResult> {
-  const interrupted: ProcessingJobRecord[] = await store.findInterrupted();
+  const interrupted: ProcessingJobRecord[] =
+    await store.findInterrupted(machine);
   if (interrupted.length === 0)
     return { outcomes: [], requeued: 0, cancelled: [] };
 

@@ -594,7 +594,15 @@ export interface ProcessingJobStore {
    * are released by the paths that own them.
    */
   finalizeCancelled(id: string): Promise<ProcessingJobRecord | null>;
-  listPaused(reason: ProcessingPauseReason): Promise<ProcessingJobRecord[]>;
+  /**
+   * Jobs paused for `reason`. Given a machine, only its own jobs and the ones
+   * no machine has started yet: another machine's held encode is that
+   * machine's storage's business, and its checkpoints are on that machine.
+   */
+  listPaused(
+    reason: ProcessingPauseReason,
+    machine?: string,
+  ): Promise<ProcessingJobRecord[]>;
   listActive(): Promise<ProcessingJobRecord[]>;
   /**
    * Starts a new attempt, resetting everything scoped to an attempt.
@@ -644,7 +652,15 @@ export interface ProcessingJobStore {
    * Returns jobs abandoned by a worker that stopped, so they can be resumed or
    * failed on the next start rather than sitting at `running` for ever.
    */
-  findInterrupted(): Promise<ProcessingJobRecord[]>;
+  /**
+   * Given a machine, only the jobs that machine was running. With several
+   * machines encoding at once, "running when this process started" is true of
+   * every other machine's live work, and treating that as abandoned is how one
+   * machine's restart would pause another machine's encode. Rows with no
+   * machine recorded come from releases older than the pool and belong to
+   * whoever starts first.
+   */
+  findInterrupted(machine?: string): Promise<ProcessingJobRecord[]>;
   /**
    * How long each phase of recent successful jobs actually took.
    *
@@ -1068,11 +1084,13 @@ export function createProcessingJobStore(
       return row ? toRecord(row) : null;
     },
 
-    async listPaused(reason) {
+    async listPaused(reason, machine) {
       const result = await pool.query<RawRow>(
         `SELECT ${COLUMNS} FROM processing_jobs
-          WHERE paused_reason = $1 ORDER BY created_at`,
-        [reason],
+          WHERE paused_reason = $1
+            AND ($2::text IS NULL OR processed_by IS NULL OR processed_by = $2::text)
+          ORDER BY created_at`,
+        [reason, machine?.trim() || null],
       );
       return result.rows.map(toRecord);
     },
@@ -1366,9 +1384,12 @@ export function createProcessingJobStore(
       return result.rowCount ?? 0;
     },
 
-    async findInterrupted() {
+    async findInterrupted(machine) {
       const result = await pool.query<RawRow>(
-        `SELECT ${COLUMNS} FROM processing_jobs WHERE state = 'running'`,
+        `SELECT ${COLUMNS} FROM processing_jobs
+          WHERE state = 'running'
+            AND ($1::text IS NULL OR processed_by IS NULL OR processed_by = $1::text)`,
+        [machine?.trim() || null],
       );
       return result.rows.map(toRecord);
     },

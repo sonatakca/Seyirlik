@@ -48,6 +48,11 @@ export interface JobRecord {
   runAfter: Date;
   startedAt: Date | null;
   finishedAt: Date | null;
+  /**
+   * The one machine allowed to claim this row, or null for any machine able
+   * to run its type. See migration 055 and `MACHINE_STICKY_JOB_TYPES`.
+   */
+  machine?: string | null;
 }
 
 export interface EnqueueOptions {
@@ -61,6 +66,11 @@ export interface EnqueueOptions {
    * so repeatedly pressing "scan library" cannot flood the worker.
    */
   dedupeKey?: string;
+  /**
+   * Only this machine may claim the row. For work about one machine's own
+   * disk or download client; everything else leaves it unset.
+   */
+  machine?: string;
 }
 
 /**
@@ -76,6 +86,16 @@ export interface ClaimFilter {
   jobTypes?: string[];
   /** Claim anything except these types. */
   excludeJobTypes?: string[];
+  /**
+   * The claiming machine. A row pinned to another machine is never taken;
+   * without a name only unpinned rows are.
+   */
+  machine?: string;
+  /**
+   * Types that become pinned to the claiming machine when it takes them, so
+   * a retry or a reclaimed lease comes back to the same machine.
+   */
+  stickyJobTypes?: readonly string[];
 }
 
 export interface JobQueue {
@@ -253,12 +273,13 @@ interface RawJobRow {
   run_after: Date;
   started_at: Date | null;
   finished_at: Date | null;
+  machine: string | null;
 }
 
 const JOB_COLUMNS = `
   id, job_type, payload, status, attempts, max_attempts, progress,
   progress_message, progress_detail, safe_error, result, cancellation_requested,
-  priority, queued_at, run_after, started_at, finished_at
+  priority, queued_at, run_after, started_at, finished_at, machine
 `;
 
 function toRecord(row: RawJobRow): JobRecord {
@@ -280,6 +301,7 @@ function toRecord(row: RawJobRow): JobRecord {
     runAfter: row.run_after,
     startedAt: row.started_at,
     finishedAt: row.finished_at,
+    machine: row.machine ?? null,
   };
 }
 
@@ -377,12 +399,13 @@ export function createJobQueue(pool: DatabasePool): JobQueue {
       maxAttempts = 3,
       runAfter,
       dedupeKey,
+      machine,
     }) => {
       assertJsonPayload(payload, jobType);
       const id = randomUUID();
       const result = await pool.query<{ id: string }>(
-        `INSERT INTO jobs (id, job_type, payload, priority, max_attempts, run_after, dedupe_key)
-         VALUES ($1, $2, $3, $4, $5, COALESCE($6, now()), $7)
+        `INSERT INTO jobs (id, job_type, payload, priority, max_attempts, run_after, dedupe_key, machine)
+         VALUES ($1, $2, $3, $4, $5, COALESCE($6, now()), $7, $8)
          ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL AND status IN ('queued', 'running')
          DO NOTHING
          RETURNING id`,
@@ -394,6 +417,7 @@ export function createJobQueue(pool: DatabasePool): JobQueue {
           maxAttempts,
           runAfter ?? null,
           dedupeKey ?? null,
+          machine?.trim() || null,
         ],
       );
 
@@ -429,12 +453,18 @@ export function createJobQueue(pool: DatabasePool): JobQueue {
            -- forward would show a retry as already half way through work it
            -- has not begun.
            progress_detail = NULL,
-           safe_error = NULL, result = NULL
+           safe_error = NULL, result = NULL,
+           -- A sticky type stays with the machine that took it; see
+           -- MACHINE_STICKY_JOB_TYPES. Anything already pinned keeps its pin.
+           machine = CASE
+             WHEN $5::text IS NOT NULL AND job_type = ANY($6::text[]) THEN $5::text
+             ELSE machine END
          WHERE id = (
            SELECT id FROM jobs
            WHERE status = 'queued' AND run_after <= now()
              AND ($3::text[] IS NULL OR job_type = ANY($3::text[]))
              AND ($4::text[] IS NULL OR job_type <> ALL($4::text[]))
+             AND (machine IS NULL OR machine = $5::text)
            ORDER BY priority, run_after, queued_at
            FOR UPDATE SKIP LOCKED
            LIMIT 1
@@ -445,6 +475,8 @@ export function createJobQueue(pool: DatabasePool): JobQueue {
           Math.max(1, Math.round(leaseMs / 1_000)),
           filter?.jobTypes ?? null,
           filter?.excludeJobTypes ?? null,
+          filter?.machine?.trim() || null,
+          [...(filter?.stickyJobTypes ?? [])],
         ],
       );
       const row = result.rows[0];
