@@ -1336,6 +1336,12 @@ export async function createNativeRuntime({
           ffmpegPath ?? environment.SEYIRLIK_FFMPEG_PATH ?? "ffmpeg",
         ),
         storageGuard,
+        /*
+         * In a pool the machine that queues a title is often not the one that
+         * encodes it, so its own disk says nothing about whether the encode
+         * fits. The runner checks the space of the machine that claims it.
+         */
+        processingElsewhere: inPool,
         registry: renditionRegistry,
         originalLanguageFor,
       })
