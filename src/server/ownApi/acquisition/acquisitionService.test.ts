@@ -51,6 +51,9 @@ function makeStore(initial: Partial<AcquisitionRecord> = {}) {
           ? {}
           : { sizeBytes: patch.sizeBytes }),
         ...(patch.retryAfterMs ? { retryAfterMs: patch.retryAfterMs } : {}),
+        ...(patch.downloadMachine
+          ? { downloadMachine: patch.downloadMachine }
+          : {}),
         updatedAtMs: record.updatedAtMs,
       };
       return true;
@@ -689,5 +692,107 @@ describe("steering its own job in the queue", () => {
     const sab = steerable([{ ...own, queuePosition: 0 }, other]);
     expect(await service(store, sab).move("acq-1", 0)).toBe(0);
     expect(sab.moveJob).not.toHaveBeenCalled();
+  });
+});
+
+describe("downloads held by several machines", () => {
+  it("records the machine that submits a download as its holder", async () => {
+    const { store, current } = makeStore();
+    const sab = makeSab({ onSubmit: () => "nzo-1" });
+    await service(store, sab, makeIndexers(), { machine: "Server" }).submit(
+      "acq-1",
+    );
+    expect(current()).toMatchObject({
+      state: "queued",
+      downloadMachine: "Server",
+    });
+  });
+
+  it("never fails another machine's download for being absent here", async () => {
+    const { store, current } = makeStore({
+      state: "downloading",
+      externalId: "nzo-on-msi",
+      downloadMachine: "MSI",
+    });
+    // This machine's client has never heard of it, by nature.
+    const result = await service(store, makeSab(), makeIndexers(), {
+      machine: "Server",
+    }).reconcile();
+    expect(result.changed).toBe(0);
+    expect(current().state).toBe("downloading");
+  });
+
+  it("still fails its own download when its own client lost it", async () => {
+    const { store, current } = makeStore({
+      state: "downloading",
+      externalId: "nzo-gone",
+      downloadMachine: "Server",
+    });
+    await service(store, makeSab(), makeIndexers(), {
+      machine: "Server",
+    }).reconcile();
+    expect(current().state).toBe("failed");
+  });
+
+  it("controls a download on the client of the machine that holds it", async () => {
+    const { store } = makeStore({
+      state: "queued",
+      externalId: "nzo-msi",
+      downloadMachine: "MSI",
+    });
+    const own = { ...makeSab(), pauseJob: vi.fn(async () => undefined) };
+    const msi = {
+      ...makeSab({
+        jobs: [
+          {
+            nzoId: "nzo-msi",
+            name: KEY,
+            state: "queued",
+            source: "queue",
+            category: "seyirlik",
+          },
+        ],
+      }),
+      pauseJob: vi.fn(async () => undefined),
+    };
+    await service(store, own as SabnzbdClient, makeIndexers(), {
+      machine: "Server",
+      sabFor: (name) => (name === "MSI" ? (msi as SabnzbdClient) : undefined),
+    }).setPaused("acq-1", true);
+    expect(msi.pauseJob).toHaveBeenCalledWith("nzo-msi", undefined);
+    expect(own.pauseJob).not.toHaveBeenCalled();
+  });
+
+  it("says so when the holding machine's client is not known here", async () => {
+    const { store } = makeStore({
+      state: "queued",
+      externalId: "nzo-mac",
+      downloadMachine: "Mac",
+    });
+    await expect(
+      service(store, makeSab(), makeIndexers(), {
+        machine: "Server",
+      }).setPaused("acq-1", true),
+    ).rejects.toThrow(/held by Mac/);
+  });
+
+  it("removes a cancelled download from the machine that holds it", async () => {
+    const { store, current } = makeStore({
+      state: "queued",
+      externalId: "nzo-msi",
+      downloadMachine: "MSI",
+    });
+    const own = { ...makeSab(), remove: vi.fn(async () => undefined) };
+    const msi = { ...makeSab(), remove: vi.fn(async () => undefined) };
+    await service(store, own as SabnzbdClient, makeIndexers(), {
+      machine: "Server",
+      sabFor: () => msi as SabnzbdClient,
+    }).cancel("acq-1");
+    expect(msi.remove).toHaveBeenCalledWith(
+      "nzo-msi",
+      expect.objectContaining({ deleteFiles: true }),
+    );
+    expect(own.remove).not.toHaveBeenCalled();
+    expect(current().state).toBe("cancelled");
   });
 });

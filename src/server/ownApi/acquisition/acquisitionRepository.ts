@@ -103,8 +103,14 @@ export interface AcquisitionRepository extends AcquisitionStore {
     events: AcquisitionEvent[];
     decision: AcquisitionDecision | null;
   } | null>;
-  /** Acquisitions finished downloading and not yet handed on. */
-  listReadyForImport(limit?: number): Promise<AcquisitionSummary[]>;
+  /**
+   * Acquisitions finished downloading and not yet handed on. Given a
+   * machine, only the ones it downloaded: the files are on its disk.
+   */
+  listReadyForImport(
+    limit?: number,
+    machine?: string,
+  ): Promise<AcquisitionSummary[]>;
   /**
    * Retires every failed acquisition for the same target as this one.
    *
@@ -153,6 +159,7 @@ interface Row {
   target_season: number | null;
   target_episode: number | null;
   origin: string;
+  download_machine?: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -160,7 +167,8 @@ interface Row {
 const COLUMNS = `id, state, indexer_id, release_guid, release_title,
   idempotency_key, external_id, attempt, retry_after, download_path, size_bytes,
   failure_class, failure_detail, target_title, target_kind, target_item_id,
-  target_year, target_season, target_episode, origin, created_at, updated_at`;
+  target_year, target_season, target_episode, origin, created_at, updated_at,
+  download_machine`;
 
 function toSummary(row: Row): AcquisitionSummary {
   const size = row.size_bytes === null ? undefined : Number(row.size_bytes);
@@ -189,6 +197,7 @@ function toSummary(row: Row): AcquisitionSummary {
       ? {}
       : { targetEpisode: row.target_episode }),
     origin: row.origin,
+    ...(row.download_machine ? { downloadMachine: row.download_machine } : {}),
     createdAtMs: row.created_at.getTime(),
     updatedAtMs: row.updated_at.getTime(),
   };
@@ -261,11 +270,14 @@ export function createAcquisitionRepository(
       return result.rows[0] ? toSummary(result.rows[0]) : null;
     },
 
-    async listActive() {
+    async listActive(machine) {
       const result = await pool.query<Row>(
         `SELECT ${COLUMNS} FROM acquisitions
           WHERE state NOT IN ('downloaded','cancelled','superseded','failed')
+            AND ($1::text IS NULL OR download_machine IS NULL
+                 OR download_machine = $1::text)
           ORDER BY created_at`,
+        [machine?.trim() || null],
       );
       return result.rows.map(toSummary);
     },
@@ -285,6 +297,7 @@ export function createAcquisitionRepository(
            download_path = COALESCE($9, download_path),
            size_bytes = COALESCE($10, size_bytes),
            retry_after = CASE WHEN $11::boolean THEN $12 ELSE retry_after END,
+           download_machine = COALESCE($13, download_machine),
            completed_at = CASE WHEN $3 = 'downloaded' THEN now() ELSE completed_at END,
            updated_at = now()
          WHERE id = $1 AND state = $2
@@ -302,6 +315,7 @@ export function createAcquisitionRepository(
           patch.sizeBytes ?? null,
           patch.retryAfterMs !== undefined,
           patch.retryAfterMs ? new Date(patch.retryAfterMs) : null,
+          patch.downloadMachine ?? null,
         ],
       );
       if (result.rows.length === 0) return false;
@@ -546,7 +560,7 @@ export function createAcquisitionRepository(
       };
     },
 
-    async listReadyForImport(limit = 100) {
+    async listReadyForImport(limit = 100, machine) {
       // The handoff. Everything the import phase needs to find the bytes, and
       // nothing this phase is allowed to do with them.
       //
@@ -557,9 +571,10 @@ export function createAcquisitionRepository(
         `SELECT ${COLUMNS} FROM acquisitions a
           WHERE a.state = 'downloaded' AND a.download_path IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM imports i WHERE i.acquisition_id = a.id)
+            AND ($2::text IS NULL OR a.download_machine = $2::text)
           ORDER BY a.completed_at
           LIMIT $1`,
-        [Math.min(Math.max(limit, 1), 500)],
+        [Math.min(Math.max(limit, 1), 500), machine?.trim() || null],
       );
       return result.rows.map(toSummary);
     },

@@ -98,3 +98,65 @@ export function parseSabnzbdConfig(
     ...(timeoutMs === undefined ? {} : { timeoutMs: timeoutMs as number }),
   };
 }
+
+export interface SabnzbdMachineConfig {
+  readonly baseUrl: string;
+  readonly apiKeyEnv: string;
+}
+
+const MACHINE_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
+
+/**
+ * `SEYIRLIK_SABNZBD_MACHINES`: every pool machine's download client, by
+ * machine name, for controlling a download another machine holds.
+ *
+ *   {"MSI":{"baseUrl":"http://100.112.168.11:8080","apiKeyEnv":"SEYIRLIK_SABNZBD_API_KEY_MSI"}}
+ *
+ * Each key is read from the variable it names, as `SEYIRLIK_SABNZBD`'s is.
+ * Absent, a process controls only downloads its own client holds.
+ */
+export function parseSabnzbdMachines(
+  environment: NodeJS.ProcessEnv = process.env,
+): ReadonlyMap<string, SabnzbdMachineConfig> {
+  const raw = environment.SEYIRLIK_SABNZBD_MACHINES?.trim();
+  const machines = new Map<string, SabnzbdMachineConfig>();
+  if (!raw) return machines;
+  const invalid = (message: string): never => {
+    throw new Error(`SEYIRLIK_SABNZBD_MACHINES is invalid: ${message}`);
+  };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    invalid("it is not valid JSON.");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    invalid("it must be an object of machine names.");
+  }
+  for (const [name, value] of Object.entries(parsed as object)) {
+    if (!MACHINE_NAME.test(name)) invalid(`"${name}" is not a machine name.`);
+    const entry = (value ?? {}) as Record<string, unknown>;
+    const baseUrl =
+      typeof entry.baseUrl === "string" ? entry.baseUrl.trim() : "";
+    let url: URL | undefined;
+    try {
+      url = new URL(baseUrl);
+    } catch {
+      invalid(`${name} needs an absolute baseUrl.`);
+    }
+    if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) {
+      invalid(`${name} needs an http or https baseUrl.`);
+    }
+    const apiKeyEnv =
+      typeof entry.apiKeyEnv === "string" ? entry.apiKeyEnv.trim() : "";
+    if (!ENV_NAME.test(apiKeyEnv)) {
+      invalid(`${name} needs an apiKeyEnv naming the variable with its key.`);
+    }
+    if (!environment[apiKeyEnv]?.trim()) invalid(`${apiKeyEnv} is empty.`);
+    machines.set(name, {
+      baseUrl: url!.origin + url!.pathname.replace(/\/+$/, ""),
+      apiKeyEnv,
+    });
+  }
+  return machines;
+}
