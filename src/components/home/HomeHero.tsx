@@ -1170,8 +1170,6 @@ export function HomeHero({
             })
           : null}
 
-
-
         {stage && headSlot && total > 1 ? (
           <motion.div
             className="absolute z-[6] flex items-center gap-1 rounded-full border border-white/[0.14] bg-black/60 p-1 text-white shadow-[0_18px_60px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.08)] backdrop-blur-2xl"

@@ -217,8 +217,7 @@ export function HeroCopyBlock({
               withQueue && layout.dockFoot === null
                 ? queueSlots(stage)[0]?.y
                 : undefined,
-            bottom:
-              layout.dockFoot ?? (withQueue ? undefined : dock.bottom),
+            bottom: layout.dockFoot ?? (withQueue ? undefined : dock.bottom),
             width: dock.width,
           }}
         >
@@ -298,7 +297,6 @@ export function HeroControlButton({
     </Tooltip>
   );
 }
-
 
 /** The scrollbar's room beside the overview's lines, inside its panel. */
 const OVERVIEW_SCROLL_GUTTER_PX = 11;
@@ -456,12 +454,7 @@ function HeroCopy({
         ],
       ];
     },
-    [
-      layout.overviewLift,
-      restScale,
-      openScale,
-      Boolean(metadata.overview),
-    ],
+    [layout.overviewLift, restScale, openScale, Boolean(metadata.overview)],
   );
 
   // Once the overview has fully closed, the story starts again from the top
@@ -521,7 +514,10 @@ function HeroCopy({
             className={`truncate text-[0.8125rem] font-bold leading-5 tracking-[0.04em] ${
               layout.align === "centre" ? "mx-auto text-center" : ""
             }`}
-            style={{ ...copyTextStyle(shade, 0.72), maxWidth: layout.factsWidth }}
+            style={{
+              ...copyTextStyle(shade, 0.72),
+              maxWidth: layout.factsWidth,
+            }}
           >
             {facts}
           </motion.p>

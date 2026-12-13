@@ -337,41 +337,40 @@ export function DesktopPlayerPage() {
             ) : null}
 
             {sahneCarryRect ? null : (
-            <>
+              <>
+                <motion.div
+                  aria-hidden="true"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: shouldReduceMotion ? 0 : 0.4 }}
+                  className="absolute inset-0 bg-black/45"
+                />
 
-            <motion.div
-              aria-hidden="true"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: shouldReduceMotion ? 0 : 0.4 }}
-              className="absolute inset-0 bg-black/45"
-            />
+                <motion.div
+                  aria-hidden="true"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: shouldReduceMotion ? 0 : 0.45 }}
+                  className="absolute inset-0 bg-gradient-to-t from-black via-black/20 to-black/45"
+                />
 
-            <motion.div
-              aria-hidden="true"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: shouldReduceMotion ? 0 : 0.45 }}
-              className="absolute inset-0 bg-gradient-to-t from-black via-black/20 to-black/45"
-            />
-
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{
-                duration: shouldReduceMotion ? 0 : 0.35,
-                delay: shouldReduceMotion ? 0 : 0.08,
-              }}
-              className="absolute inset-0 z-10 grid place-items-center"
-            >
-              <div className="flex items-center justify-center">
-                <LoadingSpinner label="" />
-              </div>
-            </motion.div>
-            </>
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{
+                    duration: shouldReduceMotion ? 0 : 0.35,
+                    delay: shouldReduceMotion ? 0 : 0.08,
+                  }}
+                  className="absolute inset-0 z-10 grid place-items-center"
+                >
+                  <div className="flex items-center justify-center">
+                    <LoadingSpinner label="" />
+                  </div>
+                </motion.div>
+              </>
             )}
           </motion.div>
         ) : null}

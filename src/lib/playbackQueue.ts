@@ -114,9 +114,8 @@ function getNextItem(
   }
 
   return (
-    items
-      .slice(currentIndex + 1)
-      .find((item) => !isPlayingAlready(item)) ?? null
+    items.slice(currentIndex + 1).find((item) => !isPlayingAlready(item)) ??
+    null
   );
 }
 

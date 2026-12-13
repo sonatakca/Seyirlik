@@ -82,7 +82,10 @@ const databaseUrl = process.env.SEYIRLIK_TEST_DATABASE_URL;
     const title = (
       await createLibraryAdminRepository(pool).listTitles("movie")
     ).find((entry) => entry.id === id);
-    expect(title?.searchNames).toEqual(["How to Train Your Dragon", "Dragon 1"]);
+    expect(title?.searchNames).toEqual([
+      "How to Train Your Dragon",
+      "Dragon 1",
+    ]);
   });
 
   it("gives an episode row its series' other names", async () => {
@@ -112,8 +115,8 @@ const databaseUrl = process.env.SEYIRLIK_TEST_DATABASE_URL;
     const rows = await createCatalogueRepository(pool).listProcessableTitles({
       kinds: ["episode"],
     });
-    expect(rows.find((row) => row.itemId === episode)?.seriesSearchNames).toEqual(
-      ["House of the Dragon"],
-    );
+    expect(
+      rows.find((row) => row.itemId === episode)?.seriesSearchNames,
+    ).toEqual(["House of the Dragon"]);
   });
 });

@@ -1093,7 +1093,10 @@ function TitleSearchNames({
     setStatus({ tone: "busy", message: t("tmdbArtwork.savingSearchNames") });
     try {
       await onSave(next);
-      setStatus({ tone: "success", message: t("tmdbArtwork.searchNamesSaved") });
+      setStatus({
+        tone: "success",
+        message: t("tmdbArtwork.searchNamesSaved"),
+      });
       return true;
     } catch (error) {
       setStatus({

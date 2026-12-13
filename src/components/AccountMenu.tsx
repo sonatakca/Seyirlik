@@ -314,7 +314,11 @@ export function AccountMenu({
                         : "text-white/55 hover:text-white/85"
                     }`}
                   >
-                    {t(option === "sahne" ? "player.ui.sahne" : "player.ui.classic")}
+                    {t(
+                      option === "sahne"
+                        ? "player.ui.sahne"
+                        : "player.ui.classic",
+                    )}
                   </button>
                 );
               })}

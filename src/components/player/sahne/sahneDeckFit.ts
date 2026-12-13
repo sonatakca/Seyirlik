@@ -63,13 +63,22 @@ export function fitDeck(input: DeckFitInput): DeckFit {
     { part: "ends", width: 96, items: 1 },
     { part: "volumeSlider", width: 96, items: 0 },
   ];
-  if (input.canNative) parts.push({ part: "native", width: DECK_ICON, items: 1 });
+  if (input.canNative)
+    parts.push({ part: "native", width: DECK_ICON, items: 1 });
   if (input.canPip) parts.push({ part: "pip", width: DECK_ICON, items: 1 });
   parts.push({ part: "seek", width: DECK_ICON * 2, items: 2 });
   if (input.hasQueue) parts.push({ part: "queue", width: DECK_ICON, items: 1 });
   parts.push({ part: "volume", width: DECK_ICON, items: 1 });
-  parts.push({ part: "salonLabel", width: Math.max(0, input.salonWidth - DECK_ICON), items: 0 });
-  parts.push({ part: "duration", width: input.total.length * CLOCK_CHAR, items: 0 });
+  parts.push({
+    part: "salonLabel",
+    width: Math.max(0, input.salonWidth - DECK_ICON),
+    items: 0,
+  });
+  parts.push({
+    part: "duration",
+    width: input.total.length * CLOCK_CHAR,
+    items: 0,
+  });
 
   // What always stays: play, the clock's time, the lobby button as an icon,
   // settings, and full screen where there is one.

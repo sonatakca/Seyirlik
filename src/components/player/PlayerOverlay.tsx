@@ -365,9 +365,14 @@ export function PlayerOverlay({
             ? "h-28 w-28 sm:h-36 sm:w-36"
             : "h-16 w-16 hover:scale-110 sm:h-20 sm:w-20"
         } ${
-          (chrome === "sahne"
-            ? isPlayPausePending || isPlayPauseLoading
-            : visible || !isPlaying || isPlayPausePending || isPlayPauseLoading)
+          (
+            chrome === "sahne"
+              ? isPlayPausePending || isPlayPauseLoading
+              : visible ||
+                !isPlaying ||
+                isPlayPausePending ||
+                isPlayPauseLoading
+          )
             ? "seyirlik-player-center-toggle--visible scale-100 opacity-100"
             : "seyirlik-player-center-toggle--hidden pointer-events-none scale-0 opacity-0"
         }`}

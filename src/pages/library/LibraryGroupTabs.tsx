@@ -101,10 +101,7 @@ export function LibraryGroupTabsSkeleton({
       className={`${fill ? "flex" : "inline-flex"} ${TABLIST_LOOK} ${className}`}
     >
       {LIBRARY_GROUPS.map(({ id, titleKey }) => (
-        <span
-          key={id}
-          className={`${tabShape(fill)} shimmer text-transparent`}
-        >
+        <span key={id} className={`${tabShape(fill)} shimmer text-transparent`}>
           {t(titleKey)}
           <span className="tabular-nums">00</span>
         </span>

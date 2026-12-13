@@ -274,8 +274,12 @@ export function SahneChrome(props: SahneChromeProps) {
     total: ` / ${formatTime(duration)}`,
     salonWidth: t("player.lobby").length * 8 + 61,
     hasQueue: Boolean(props.playbackQueue),
-    canPip: Boolean(props.canPictureInPicture && props.onTogglePictureInPicture),
-    canNative: Boolean(props.canNativeFullscreen && props.onEnterNativeFullscreen),
+    canPip: Boolean(
+      props.canPictureInPicture && props.onTogglePictureInPicture,
+    ),
+    canNative: Boolean(
+      props.canNativeFullscreen && props.onEnterNativeFullscreen,
+    ),
     canFullscreen: props.canFullscreen,
   });
   const hides = (part: DeckPart) => fit.hidden.has(part);
@@ -330,7 +334,10 @@ export function SahneChrome(props: SahneChromeProps) {
     const strip = stripRef.current;
     const current = strip?.querySelector<HTMLElement>("[data-strip-current]");
     if (!strip || !current) return;
-    strip.scrollLeft = Math.max(0, current.offsetLeft - strip.clientWidth * 0.25);
+    strip.scrollLeft = Math.max(
+      0,
+      current.offsetLeft - strip.clientWidth * 0.25,
+    );
   }, [isLobby, currentId]);
 
   return (
@@ -503,7 +510,9 @@ export function SahneChrome(props: SahneChromeProps) {
                   ? `-${formatTime(remaining)}`
                   : formatTime(currentTime)}
               </b>
-              {hides("duration") ? null : <span> / {formatTime(duration)}</span>}
+              {hides("duration") ? null : (
+                <span> / {formatTime(duration)}</span>
+              )}
             </button>
           </Tooltip>
           {duration > 0 && !hides("ends") ? (
@@ -558,7 +567,9 @@ export function SahneChrome(props: SahneChromeProps) {
                 <Settings size={22} strokeWidth={2.2} />
               </IconButton>
             </div>
-            {props.canPictureInPicture && props.onTogglePictureInPicture && !hides("pip") ? (
+            {props.canPictureInPicture &&
+            props.onTogglePictureInPicture &&
+            !hides("pip") ? (
               <IconButton
                 label={t("player.pictureInPicture")}
                 pressed={props.isPictureInPicture}
@@ -567,7 +578,9 @@ export function SahneChrome(props: SahneChromeProps) {
                 <PictureInPicture2 size={22} strokeWidth={2.2} />
               </IconButton>
             ) : null}
-            {props.canNativeFullscreen && props.onEnterNativeFullscreen && !hides("native") ? (
+            {props.canNativeFullscreen &&
+            props.onEnterNativeFullscreen &&
+            !hides("native") ? (
               <IconButton
                 label={t("player.nativeFullscreen")}
                 onClick={props.onEnterNativeFullscreen}
@@ -584,11 +597,23 @@ export function SahneChrome(props: SahneChromeProps) {
                 data-player-queue-root
               >
                 {isMoreOpen ? (
-                  <div className="sahne-more" role="menu" aria-label={t("player.moreControls")}>
+                  <div
+                    className="sahne-more"
+                    role="menu"
+                    aria-label={t("player.moreControls")}
+                  >
                     {hides("seek") ? (
                       <>
-                        <MoreRow icon={<RotateCcw size={18} />} label={t("player.rewind5")} onClick={() => onSeekBy(-5)} />
-                        <MoreRow icon={<RotateCw size={18} />} label={t("player.forward5")} onClick={() => onSeekBy(5)} />
+                        <MoreRow
+                          icon={<RotateCcw size={18} />}
+                          label={t("player.rewind5")}
+                          onClick={() => onSeekBy(-5)}
+                        />
+                        <MoreRow
+                          icon={<RotateCw size={18} />}
+                          label={t("player.forward5")}
+                          onClick={() => onSeekBy(5)}
+                        />
                       </>
                     ) : null}
                     {hides("volume") ? (
@@ -596,10 +621,16 @@ export function SahneChrome(props: SahneChromeProps) {
                         <button
                           type="button"
                           onClick={onToggleMute}
-                          aria-label={muted ? t("player.unmute") : t("player.mute")}
+                          aria-label={
+                            muted ? t("player.unmute") : t("player.mute")
+                          }
                           className="sahne-more-row sahne-more-row--icon"
                         >
-                          {muted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
+                          {muted || volume === 0 ? (
+                            <VolumeX size={18} />
+                          ) : (
+                            <Volume2 size={18} />
+                          )}
                         </button>
                         <input
                           type="range"
@@ -608,7 +639,9 @@ export function SahneChrome(props: SahneChromeProps) {
                           step={0.01}
                           value={muted ? 0 : volume}
                           aria-label={t("player.volume")}
-                          onChange={(event) => onVolumeChange(Number(event.currentTarget.value))}
+                          onChange={(event) =>
+                            onVolumeChange(Number(event.currentTarget.value))
+                          }
                           className="seyir-slider seyirlik-player-volume-slider sahne-more-slider"
                         />
                       </div>
@@ -624,7 +657,9 @@ export function SahneChrome(props: SahneChromeProps) {
                         }}
                       />
                     ) : null}
-                    {props.canPictureInPicture && props.onTogglePictureInPicture && hides("pip") ? (
+                    {props.canPictureInPicture &&
+                    props.onTogglePictureInPicture &&
+                    hides("pip") ? (
                       <MoreRow
                         icon={<PictureInPicture2 size={18} />}
                         label={t("player.pictureInPicture")}
@@ -635,7 +670,9 @@ export function SahneChrome(props: SahneChromeProps) {
                         }}
                       />
                     ) : null}
-                    {props.canNativeFullscreen && props.onEnterNativeFullscreen && hides("native") ? (
+                    {props.canNativeFullscreen &&
+                    props.onEnterNativeFullscreen &&
+                    hides("native") ? (
                       <MoreRow
                         icon={<TvMinimalPlay size={18} />}
                         label={t("player.nativeFullscreen")}
@@ -647,7 +684,9 @@ export function SahneChrome(props: SahneChromeProps) {
                     ) : null}
                   </div>
                 ) : null}
-                {props.queueOpen && props.playbackQueue && hides("queue") ? props.queuePanel : null}
+                {props.queueOpen && props.playbackQueue && hides("queue")
+                  ? props.queuePanel
+                  : null}
                 <IconButton
                   label={t("player.moreControls")}
                   pressed={isMoreOpen}
@@ -687,29 +726,29 @@ export function SahneChrome(props: SahneChromeProps) {
       >
         {/* Keyed by the title, so a new episode's details rise into place. */}
         <div key={props.itemId} className="sahne-info-body">
-        {titleLogoUrl ? (
-          <img src={titleLogoUrl} alt="" className="sahne-info-logo" />
-        ) : (
-          <h2 className="sahne-info-title">{title}</h2>
-        )}
-        {props.facts.length > 0 ? (
-          <p className="sahne-facts">
-            {props.facts.map((fact) => (
-              <span key={fact}>{fact}</span>
-            ))}
-          </p>
-        ) : null}
-        <div className="sahne-now">
-          <span className="sahne-caps">
-            {[episodeLabel, duration > 0 ? minutesLeft : null]
-              .filter(Boolean)
-              .join(" · ")}
-          </span>
-          {episodeName ? <h1>{episodeName}</h1> : null}
-        </div>
-        {props.overview ? (
-          <p className="sahne-overview">{props.overview}</p>
-        ) : null}
+          {titleLogoUrl ? (
+            <img src={titleLogoUrl} alt="" className="sahne-info-logo" />
+          ) : (
+            <h2 className="sahne-info-title">{title}</h2>
+          )}
+          {props.facts.length > 0 ? (
+            <p className="sahne-facts">
+              {props.facts.map((fact) => (
+                <span key={fact}>{fact}</span>
+              ))}
+            </p>
+          ) : null}
+          <div className="sahne-now">
+            <span className="sahne-caps">
+              {[episodeLabel, duration > 0 ? minutesLeft : null]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
+            {episodeName ? <h1>{episodeName}</h1> : null}
+          </div>
+          {props.overview ? (
+            <p className="sahne-overview">{props.overview}</p>
+          ) : null}
         </div>
       </aside>
 

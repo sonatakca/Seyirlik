@@ -73,8 +73,7 @@ export function libraryGroupOf(item: MediaItem): LibraryGroupId {
  */
 export function hasLibraryGroups(items: MediaItem[]): boolean {
   return (
-    items.some(isCartoonSeries) &&
-    items.some((item) => !isCartoonSeries(item))
+    items.some(isCartoonSeries) && items.some((item) => !isCartoonSeries(item))
   );
 }
 
