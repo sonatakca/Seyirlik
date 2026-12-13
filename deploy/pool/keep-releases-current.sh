@@ -74,6 +74,12 @@ stage_msi() {
   log "msi: on ${msi_commit:0:7}, staging $name (${sha:0:7})"
   local work
   work=$(mktemp -d)
+  # Its place in the pool, read by the worker the hand-off is about to restart.
+  if $git -C "$repo" show "$sha:deploy/pool/msi-pool-config.ps1" >"$work/msi-pool-config.ps1" 2>/dev/null; then
+    scp -q -o BatchMode=yes "$work/msi-pool-config.ps1" "$msi:C:/Seyirlik/tmp/msi-pool-config.ps1" &&
+      ssh "${ssh_opts[@]}" "$msi" "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\\Seyirlik\\tmp\\msi-pool-config.ps1" 2>&1 |
+      quiet | sed 's/^/  msi: /'
+  fi
   $git -C "$repo" show "$sha:deploy/msi/stage-release.ps1" >"$work/stage-release.ps1"
   scp -q -o BatchMode=yes "$work/stage-release.ps1" "$msi:C:/Seyirlik/tmp/stage-release.ps1"
   local ps="powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\\Seyirlik\\tmp\\stage-release.ps1 -Version $name -Commit $sha"
