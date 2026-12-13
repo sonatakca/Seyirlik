@@ -49,6 +49,7 @@ import { isUncNetworkPath } from "../../processing/storageIdentity";
 import { protectedSecondsAfter, type EpochPlan } from "./plan";
 import { timestampSeconds } from "./sourceTimeline";
 import {
+  readRenditionHevcCodecString,
   readRenditionJoinKey,
   validateEpoch,
   type EpochRenditionExpectation,
@@ -430,11 +431,23 @@ async function harvestCodecStrings(
   if (text === null) return found;
   const byPath = parseCodecsFromGeneratedMaster(text);
   for (const id of renditionIds) {
-    const codecs = byPath.get(
-      `${ADAPTIVE_VIDEO_DIRECTORY}/${id}/${ADAPTIVE_PLAYLIST_FILE}`,
-    );
+    const playlistPath = `${ADAPTIVE_VIDEO_DIRECTORY}/${id}/${ADAPTIVE_PLAYLIST_FILE}`;
+    const codecs = byPath.get(playlistPath);
     const video = codecs?.split(",")[0]?.trim();
-    if (video) found.set(id, video);
+    if (!video) continue;
+    /*
+     * HEVC is read from the rendition's own `hvcC` rather than taken from
+     * FFmpeg's text: older FFmpeg builds (the Mac's) print a fixed `B01`
+     * constraint field that Chromium refuses outright. Other codecs keep
+     * FFmpeg's string, which is derived properly.
+     */
+    const hevc = /^(hvc1|hev1)\./.test(video)
+      ? await readRenditionHevcCodecString(epochDirectory, {
+          playlistPath,
+          mediaPath: `${ADAPTIVE_VIDEO_DIRECTORY}/${id}/${ADAPTIVE_MEDIA_FILE}`,
+        })
+      : null;
+    found.set(id, hevc ?? video);
   }
   return found;
 }
