@@ -373,9 +373,17 @@ integration("acquisitions in PostgreSQL", () => {
     expect(await repository.hasLiveAcquisitionFor(episode(2).target)).toBe(
       true,
     );
+    // The live season 6 pack holds every episode of season 6...
     expect(await repository.hasLiveAcquisitionFor(episode(3).target)).toBe(
-      false,
+      true,
     );
+    // ...and nothing of a season it is not.
+    expect(
+      await repository.hasLiveAcquisitionFor({
+        ...episode(3).target,
+        season: 7,
+      }),
+    ).toBe(false);
 
     // The same season is still the same target.
     const again = await repository.create(pack(5));
