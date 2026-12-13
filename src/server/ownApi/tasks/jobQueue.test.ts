@@ -133,6 +133,10 @@ describe("claiming with a lane filter", () => {
       null,
       null,
       [],
+      null,
+      [],
+      [],
+      60,
     ]);
 
     await queue.claim("worker-1", 60_000, {
@@ -145,6 +149,10 @@ describe("claiming with a lane filter", () => {
       ["media.process"],
       null,
       [],
+      null,
+      [],
+      [],
+      60,
     ]);
   });
 
@@ -172,6 +180,10 @@ describe("claiming with a lane filter", () => {
       null,
       null,
       [],
+      null,
+      [],
+      [],
+      60,
     ]);
   });
 
@@ -197,6 +209,10 @@ describe("claiming with a lane filter", () => {
       null,
       "MSI",
       ["media.process"],
+      null,
+      [],
+      [],
+      60,
     ]);
   });
 

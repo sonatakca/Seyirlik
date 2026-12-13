@@ -78,6 +78,7 @@ function recordingQueue(live: Record<string, number> = {}) {
     list: async ({ jobType }) =>
       Array.from({ length: live[jobType ?? ""] ?? 0 }, () => ({}) as JobRecord),
     reclaimExpiredLeases: async () => 0,
+    releaseMachinePins: async () => [],
   };
   return { queue, enqueued };
 }

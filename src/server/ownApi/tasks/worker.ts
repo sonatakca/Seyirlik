@@ -65,6 +65,11 @@ export interface WorkerOptions {
   machine?: string;
   /** Types pinned to `machine` once claimed; see `MACHINE_STICKY_JOB_TYPES`. */
   stickyJobTypes?: readonly string[];
+  /** This machine's rank and what it is ranked for; see `ClaimFilter`. */
+  placement?: Pick<
+    ClaimFilter,
+    "rank" | "rankedEncodeJobTypes" | "rankedDownloadJobTypes"
+  >;
   logger?: {
     info(event: string, context: Record<string, unknown>): void;
     error?(event: string, context: Record<string, unknown>): void;
@@ -148,6 +153,7 @@ export function createWorker({
   lanes = SINGLE_LANE,
   machine,
   stickyJobTypes = [],
+  placement,
   logger,
 }: WorkerOptions) {
   const leaseOwner = `${process.pid}-${randomUUID().slice(0, 8)}`;
@@ -198,7 +204,7 @@ export function createWorker({
           Object.prototype.hasOwnProperty.call(handlers, type) &&
           !excluded.has(type),
       ),
-      ...(machine ? { machine, stickyJobTypes } : {}),
+      ...(machine ? { machine, stickyJobTypes, ...placement } : {}),
     };
   }
   /*

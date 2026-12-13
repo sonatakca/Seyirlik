@@ -203,4 +203,97 @@ integration("a pool of machines on one queue", () => {
     expect(machines[1]?.encoder).toBe("videotoolbox:hevc_videotoolbox");
     expect(machines[1]?.freeScratchBytes).toBe(10 * 1024 ** 3);
   });
+
+  async function machineOnline(
+    name: string,
+    rank: number,
+    capabilities: string[],
+    { slots = 3, accepting = true, ago = "0 seconds" } = {},
+  ) {
+    await pool.query(
+      `INSERT INTO workers (name, capabilities, rank, media_slots_free, accepting, last_seen_at)
+       VALUES ($1, $2, $3, $4, $5, now() - $6::interval)`,
+      [name, capabilities, rank, slots, accepting, ago],
+    );
+  }
+
+  const ranked = (machine: string, rank: number, jobTypes?: string[]) =>
+    queue.claim(`${machine}-worker`, 60_000, {
+      ...(jobTypes ? { jobTypes } : {}),
+      machine,
+      stickyJobTypes: MACHINE_STICKY_JOB_TYPES,
+      rank,
+      rankedEncodeJobTypes: [JOB_TYPES.mediaProcess],
+      rankedDownloadJobTypes: ["acquisition.submit"],
+    });
+
+  it("leaves a new encode for a better machine that is on and has a slot", async () => {
+    await machineOnline("MSI", 10, ["downloads", "encode"]);
+    await machineOnline("Mac", 20, ["encode"]);
+    await queue.enqueue({ jobType: JOB_TYPES.mediaProcess });
+
+    expect(await ranked("Server", 30, [JOB_TYPES.mediaProcess])).toBeNull();
+    expect(await ranked("Mac", 20, [JOB_TYPES.mediaProcess])).toBeNull();
+    expect((await ranked("MSI", 10, [JOB_TYPES.mediaProcess]))?.machine).toBe(
+      "MSI",
+    );
+  });
+
+  it("takes it when every better machine is off, full or holding its storage", async () => {
+    await machineOnline("MSI", 10, ["encode"], { ago: "5 minutes" });
+    await machineOnline("Mac", 20, ["encode"], { slots: 0 });
+    await machineOnline("Spare", 15, ["encode"], { accepting: false });
+    await queue.enqueue({ jobType: JOB_TYPES.mediaProcess });
+    expect(
+      (await ranked("Server", 30, [JOB_TYPES.mediaProcess]))?.machine,
+    ).toBe("Server");
+  });
+
+  it("ranks downloads by machines that download, and nothing else at all", async () => {
+    await machineOnline("MSI", 10, ["downloads", "encode"]);
+    await machineOnline("Mac", 20, ["encode"]);
+    await queue.enqueue({ jobType: "acquisition.submit" });
+    await queue.enqueue({ jobType: JOB_TYPES.libraryScan });
+
+    // The Mac does not download, so it never holds a download back...
+    expect(await ranked("Server", 30, ["acquisition.submit"])).toBeNull();
+    // ...and short work goes to whoever asks.
+    expect((await ranked("Server", 30, [JOB_TYPES.libraryScan]))?.jobType).toBe(
+      JOB_TYPES.libraryScan,
+    );
+  });
+
+  it("moves a silent machine's waiting encodes after the absence, and only those", async () => {
+    await machineOnline("MSI", 10, ["encode"], { ago: "13 hours" });
+    await machineOnline("Mac", 20, ["encode"]);
+    const absent = await queue.enqueue({
+      jobType: JOB_TYPES.mediaProcess,
+      machine: "MSI",
+    });
+    const present = await queue.enqueue({
+      jobType: JOB_TYPES.mediaProcess,
+      machine: "Mac",
+    });
+    const files = await queue.enqueue({
+      jobType: "import.run",
+      machine: "MSI",
+    });
+
+    const released = await queue.releaseMachinePins({
+      jobTypes: MACHINE_STICKY_JOB_TYPES,
+      absentForMs: 12 * 60 * 60 * 1_000,
+    });
+    expect(released.map((job) => job.id)).toEqual([absent]);
+    expect(released[0]?.machine).toBe("MSI");
+    expect((await queue.get(absent))?.machine).toBeNull();
+    expect((await queue.get(present))?.machine).toBe("Mac");
+    expect((await queue.get(files))?.machine).toBe("MSI");
+
+    // A person can move a machine's work at once.
+    const moved = await queue.releaseMachinePins({
+      jobTypes: MACHINE_STICKY_JOB_TYPES,
+      machine: "Mac",
+    });
+    expect(moved.map((job) => job.id)).toEqual([present]);
+  });
 });

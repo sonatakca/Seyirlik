@@ -2,9 +2,20 @@ import type { DatabasePool } from "../database/databasePool";
 import { sendData } from "../api/envelope";
 import type { RouteDefinition } from "../api/router";
 import {
+  MACHINE_STICKY_JOB_TYPES,
   WORKER_CAPABILITIES,
   type WorkerCapability,
 } from "../tasks/workerRole";
+import type { JobQueue } from "../tasks/jobQueue";
+import { OwnApiError } from "../ownApiHandler";
+
+/**
+ * How long a machine may be silent before its queued encodes go to another
+ * machine. Long enough that a laptop closed for the night keeps its place
+ * (resuming from its own checkpoints is far cheaper than starting again),
+ * short enough that a machine left off for days does not hold work hostage.
+ */
+export const ORPHAN_AFTER_MS = 12 * 60 * 60 * 1_000;
 
 /**
  * The machines that work the queue, as each one last described itself.
@@ -182,10 +193,38 @@ export function parseWorkerRank(value: string | undefined): number {
 }
 
 /** The pool, for the processing page. */
-export function createMachineRoutes(
-  registry: Pick<MachineRegistry, "list">,
-): RouteDefinition[] {
+export function createMachineRoutes({
+  registry,
+  queue,
+}: {
+  registry: Pick<MachineRegistry, "list">;
+  queue: Pick<JobQueue, "releaseMachinePins">;
+}): RouteDefinition[] {
   return [
+    {
+      /*
+       * Moves a machine's waiting encodes to whichever machine takes them
+       * next, without waiting for `ORPHAN_AFTER_MS`. What it had encoded is
+       * on its own disk and is not carried over.
+       */
+      method: "POST",
+      path: "/processing/machines/:name/release",
+      access: "admin",
+      handle: async (context) => {
+        context.requirePrincipal();
+        const name = String(context.params.name ?? "").trim();
+        if (!name || name.length > 64) {
+          throw new OwnApiError("VALIDATION_FAILED", "No such machine.", 422);
+        }
+        const released = await queue.releaseMachinePins({
+          jobTypes: MACHINE_STICKY_JOB_TYPES,
+          machine: name,
+        });
+        sendData(context.response, context.requestId, {
+          released: released.length,
+        });
+      },
+    },
     {
       method: "GET",
       path: "/processing/machines",

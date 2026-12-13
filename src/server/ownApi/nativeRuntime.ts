@@ -310,6 +310,7 @@ import {
   createMachineRegistry,
   createMachineRoutes,
   MACHINE_HEARTBEAT_MS,
+  ORPHAN_AFTER_MS,
   parseWorkerRank,
 } from "./pool/machineRegistry";
 import { readVolumeSpace } from "./processing/volumeSpace";
@@ -1954,6 +1955,7 @@ export async function createNativeRuntime({
   const mediaConcurrency = parseMediaConcurrency(
     environment.SEYIRLIK_MEDIA_CONCURRENCY,
   );
+  const workerRank = parseWorkerRank(environment.SEYIRLIK_WORKER_RANK);
   const worker = createWorker({
     queue,
     /*
@@ -1973,6 +1975,20 @@ export async function createNativeRuntime({
      */
     machine: workerName,
     stickyJobTypes: MACHINE_STICKY_JOB_TYPES,
+    /*
+     * On a pool, new encodes and new downloads go to the best machine that
+     * is on: this one takes one only when no better-ranked machine could.
+     * Off a pool there is nobody to defer to.
+     */
+    ...(inPool
+      ? {
+          placement: {
+            rank: workerRank,
+            rankedEncodeJobTypes: MEDIA_LANE_JOB_TYPES,
+            rankedDownloadJobTypes: [ACQUISITION_JOB_TYPES.submit],
+          },
+        }
+      : {}),
     lanes: workerLanes(
       workerCapabilities,
       [
@@ -2137,7 +2153,6 @@ export async function createNativeRuntime({
    * is not a bridge — a bridge shares its machine with the worker it bridges.
    */
   const machineRegistry = createMachineRegistry(pool);
-  const workerRank = parseWorkerRank(environment.SEYIRLIK_WORKER_RANK);
   let machineEncoder: string | null = null;
   const describeMachine = async () => {
     // Asked one at a time: `readVolumeSpace` drops a second root on the
@@ -2167,7 +2182,8 @@ export async function createNativeRuntime({
       mediaSlotsFree: processingWorker
         ? Math.max(0, mediaConcurrency - mediaHeld)
         : null,
-      accepting: true,
+      // A machine whose storage is held must not be waited for.
+      accepting: storageGuard.mayStartWork(),
       sabnzbdUrl: downloadsWorker ? (sabnzbdConfig?.baseUrl ?? null) : null,
     };
   };
@@ -2186,6 +2202,32 @@ export async function createNativeRuntime({
     ? setInterval(() => void machineHeartbeat(), MACHINE_HEARTBEAT_MS)
     : undefined;
   machineTimer?.unref();
+
+  /*
+   * Encodes pinned to a machine that has been silent for half a day go to
+   * whichever machine takes them next (`ORPHAN_AFTER_MS`). Any encoder on a
+   * pool runs the sweep; it is one guarded statement, so several at once
+   * release each job once.
+   */
+  const orphanTimer =
+    announcesMachine && inPool && processingWorker
+      ? setInterval(() => {
+          void queue
+            .releaseMachinePins({
+              jobTypes: MACHINE_STICKY_JOB_TYPES,
+              absentForMs: ORPHAN_AFTER_MS,
+            })
+            .then((released) => {
+              for (const job of released) {
+                console.info(
+                  `[Seyirlik] ${job.machine} has been away for 12 hours; its waiting ${job.jobType} ${job.id} may now run on another machine.`,
+                );
+              }
+            })
+            .catch(() => undefined);
+        }, 10 * 60_000)
+      : undefined;
+  orphanTimer?.unref();
   if (announcesMachine) {
     void machineHeartbeat(true);
     if (processingWorker) {
@@ -2393,7 +2435,7 @@ export async function createNativeRuntime({
       ...(tmdb ? { tmdb } : {}),
     }),
     ...createMonitoringRoutes(monitoringRepository),
-    ...createMachineRoutes(machineRegistry),
+    ...createMachineRoutes({ registry: machineRegistry, queue }),
     ...createWantedRoutes(pool, tmdb),
     ...createLibraryAdminRoutes({
       repository: libraryAdminRepository,
@@ -2770,6 +2812,7 @@ export async function createNativeRuntime({
       closed = true;
       if (heartbeatTimer) clearInterval(heartbeatTimer);
       if (machineTimer) clearInterval(machineTimer);
+      if (orphanTimer) clearInterval(orphanTimer);
       clearInterval(sessionCleanupTimer);
       clearInterval(playbackCleanupTimer);
       syncplay.stop();
