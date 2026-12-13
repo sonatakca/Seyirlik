@@ -58,6 +58,11 @@ export interface AcquisitionRecord {
   readonly retryAfterMs?: number;
   readonly downloadPath?: string;
   readonly sizeBytes?: number;
+  /**
+   * The machine whose SABnzbd holds this download, once one has claimed it.
+   * Only that machine's client can answer for it.
+   */
+  readonly downloadMachine?: string;
   /** When the row entered its current state; the submit grace period uses it. */
   readonly updatedAtMs: number;
 }
@@ -71,12 +76,16 @@ export interface AcquisitionPatch {
   downloadPath?: string;
   sizeBytes?: number;
   retryAfterMs?: number | null;
+  downloadMachine?: string;
 }
 
 export interface AcquisitionStore {
   get(id: string): Promise<AcquisitionRecord | null>;
-  /** Rows the reconciler is responsible for. */
-  listActive(): Promise<AcquisitionRecord[]>;
+  /**
+   * Rows the reconciler is responsible for. Given a machine, only the ones
+   * that machine's client holds and the ones no machine has taken yet.
+   */
+  listActive(machine?: string): Promise<AcquisitionRecord[]>;
   /**
    * Applies a change and records the transition.
    *
@@ -98,6 +107,17 @@ export interface AcquisitionServiceOptions {
   readonly sab: SabnzbdClient;
   /** The SABnzbd category Seyirlik's jobs are filed under. */
   readonly category: string;
+  /**
+   * The machine this process works for. A download it submits is recorded
+   * as its own, and it reconciles only its own.
+   */
+  readonly machine?: string;
+  /**
+   * Another machine's SABnzbd, for controls on a download that machine
+   * holds: pause, move, cancel, blocklist. Undefined when it is not known
+   * here, in which case only this machine's own downloads can be controlled.
+   */
+  readonly sabFor?: (machine: string) => SabnzbdClient | undefined;
   readonly now?: () => number;
   /**
    * How long a row may sit in `submitting` before an absent job is taken as
@@ -192,9 +212,23 @@ export function createAcquisitionService({
   indexers,
   sab,
   category,
+  machine,
+  sabFor,
   now = Date.now,
   submitGraceMs = DEFAULT_SUBMIT_GRACE_MS,
 }: AcquisitionServiceOptions): AcquisitionService {
+  const self = machine?.trim() || undefined;
+
+  /**
+   * The client that holds this acquisition's download: this machine's own
+   * when it is ours or nobody's, another machine's when that one is known,
+   * and none when it belongs to a machine this process cannot reach.
+   */
+  function clientFor(record: AcquisitionRecord): SabnzbdClient | undefined {
+    const owner = record.downloadMachine;
+    if (!owner || owner === self) return sab;
+    return sabFor?.(owner);
+  }
   /**
    * Adopts a job SABnzbd already has.
    *
@@ -236,12 +270,19 @@ export function createAcquisitionService({
   async function ownedQueueJob(
     acquisitionId: string,
     signal: AbortSignal | undefined,
-  ): Promise<{ job: SabJob; queueLength: number }> {
+  ): Promise<{ job: SabJob; queueLength: number; client: SabnzbdClient }> {
     const record = await store.get(acquisitionId);
     if (!record) {
       throw new AcquisitionControlError("not-found", "No such acquisition.");
     }
-    const queue = await sab.listQueue(signal);
+    const client = clientFor(record);
+    if (!client) {
+      throw new AcquisitionControlError(
+        "not-in-queue",
+        `This download is held by ${record.downloadMachine}, whose download client is not reachable from here.`,
+      );
+    }
+    const queue = await client.listQueue(signal);
     const job =
       (record.externalId
         ? queue.find((entry) => entry.nzoId === record.externalId)
@@ -257,7 +298,7 @@ export function createAcquisitionService({
         "This download is not waiting in the download client's queue.",
       );
     }
-    return { job, queueLength: queue.length };
+    return { job, queueLength: queue.length, client };
   }
 
   async function fail(
@@ -319,7 +360,12 @@ export function createAcquisitionService({
         !(await store.update(
           record.id,
           record.state,
-          { state: "resolving", attempt: record.attempt + 1 },
+          {
+            state: "resolving",
+            attempt: record.attempt + 1,
+            // Whoever submits it holds it; a retry may land elsewhere.
+            ...(self ? { downloadMachine: self } : {}),
+          },
           "Resolving the release.",
         ))
       ) {
@@ -329,6 +375,7 @@ export function createAcquisitionService({
         ...record,
         state: "resolving",
         attempt: record.attempt + 1,
+        ...(self ? { downloadMachine: self } : {}),
       };
 
       // Look before sending. A previous attempt may have landed even though
@@ -466,7 +513,7 @@ export function createAcquisitionService({
     },
 
     async reconcile(signal) {
-      const active = await store.listActive();
+      const active = await store.listActive(self);
       if (active.length === 0) return { examined: 0, changed: 0 };
 
       /*
@@ -497,6 +544,9 @@ export function createAcquisitionService({
 
       let changed = 0;
       for (const record of active) {
+        // Another machine's download is absent from this client by nature;
+        // finding it missing here is no evidence at all.
+        if (record.downloadMachine && record.downloadMachine !== self) continue;
         const job =
           (record.externalId ? byId.get(record.externalId) : undefined) ??
           byName.get(record.idempotencyKey);
@@ -575,9 +625,10 @@ export function createAcquisitionService({
       ) {
         return false;
       }
-      if (record.externalId) {
+      const holder = clientFor(record);
+      if (record.externalId && holder) {
         // Only ever the job this acquisition owns, and its partial files.
-        await sab
+        await holder
           .remove(record.externalId, {
             deleteFiles: true,
             ...(signal ? { signal } : {}),
@@ -588,19 +639,22 @@ export function createAcquisitionService({
     },
 
     async setPaused(acquisitionId, paused, signal) {
-      const { job } = await ownedQueueJob(acquisitionId, signal);
+      const { job, client } = await ownedQueueJob(acquisitionId, signal);
       await (paused
-        ? sab.pauseJob(job.nzoId, signal)
-        : sab.resumeJob(job.nzoId, signal));
+        ? client.pauseJob(job.nzoId, signal)
+        : client.resumeJob(job.nzoId, signal));
     },
 
     async move(acquisitionId, index, signal) {
-      const { job, queueLength } = await ownedQueueJob(acquisitionId, signal);
+      const { job, queueLength, client } = await ownedQueueJob(
+        acquisitionId,
+        signal,
+      );
       // Past the end means last; SABnzbd itself refuses a place it lacks.
       const place = Math.max(0, Math.min(index, queueLength - 1));
       // SABnzbd answers a move onto its own place as a failure.
       if (job.queuePosition === place) return place;
-      return sab.moveJob(job.nzoId, place, signal);
+      return client.moveJob(job.nzoId, place, signal);
     },
 
     async cancel(acquisitionId, signal) {
@@ -611,9 +665,10 @@ export function createAcquisitionService({
         // could contradict.
         throw new Error("A completed acquisition cannot be cancelled.");
       }
-      if (record.externalId) {
+      const holder = clientFor(record);
+      if (record.externalId && holder) {
         // Only ever the job this acquisition owns.
-        await sab
+        await holder
           .remove(record.externalId, {
             deleteFiles: true,
             ...(signal ? { signal } : {}),

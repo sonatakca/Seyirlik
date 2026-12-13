@@ -50,12 +50,17 @@ export interface ImportJobExtras {
    * does not run the encoder.
    */
   readonly queueProcessing?: () => Promise<ImportProcessingSweepResult>;
+  /**
+   * The machine this process works for: it reads only imports whose source
+   * is on its own disk.
+   */
+  readonly machine?: string;
 }
 
 export function createImportJobHandlers(
   service: ImportService,
   repository: ImportRepository,
-  { handOff, onImported, queueProcessing }: ImportJobExtras = {},
+  { handOff, onImported, queueProcessing, machine }: ImportJobExtras = {},
 ): Record<string, JobHandler> {
   const announce = async (record: ImportRecord | null) => {
     if (!record || !onImported) return;
@@ -112,7 +117,7 @@ export function createImportJobHandlers(
 
   const reconcile: JobHandler = async ({ reportProgress }) => {
     await reportProgress(0, "Checking imports whose outcome is unknown");
-    const unknown = await repository.listUncertain();
+    const unknown = await repository.listUncertain(machine);
 
     let resolved = 0;
     let stillUnknown = 0;

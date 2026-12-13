@@ -1,6 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
-import { classifySabFailure, createSabnzbdClient, SabError } from "./sabnzbd";
+import {
+  classifySabFailure,
+  createSabnzbdClient,
+  SabError,
+  safeNzbFilename,
+} from "./sabnzbd";
 
 const KEY = "sabkey0123456789abcdef0123456789";
 
@@ -548,5 +553,22 @@ describe("steering the queue", () => {
       "pause",
       "resume",
     ]);
+  });
+});
+
+describe("the NZB file name handed to SABnzbd", () => {
+  it("keeps path separators out of a release's name", () => {
+    expect(safeNzbFilename("Film.1983 [02/80].nzb", "seyirlik-x")).toBe(
+      "Film.1983 [02_80].nzb",
+    );
+    expect(safeNzbFilename('a\\b:c*d?"e<f>g|h', "seyirlik-x")).toBe(
+      "a_b_c_d_e_f_g_h.nzb",
+    );
+    expect(safeNzbFilename("bad\u0001name", "seyirlik-x")).toBe("bad_name.nzb");
+  });
+
+  it("falls back to the job's own name when nothing usable is left", () => {
+    expect(safeNzbFilename(undefined, "seyirlik-x")).toBe("seyirlik-x.nzb");
+    expect(safeNzbFilename(" ... ", "seyirlik-x")).toBe("seyirlik-x.nzb");
   });
 });

@@ -263,6 +263,8 @@ export function createImportRoutes({
           jobType: IMPORT_JOB_TYPES.run,
           payload: { importId: id },
           dedupeKey: dedupeKey(id),
+          // On the machine whose disk holds the source, as the first run was.
+          ...(existing.machine ? { machine: existing.machine } : {}),
         });
         sendAccepted(context.response, context.requestId, taskId);
       },

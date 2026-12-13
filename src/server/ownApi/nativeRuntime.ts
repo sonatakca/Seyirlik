@@ -229,8 +229,11 @@ import {
   driveFoldersConfigFromEnvironment,
 } from "./catalogue/driveFolders";
 import { createMonitoringRoutes } from "./releases/monitoringRoutes";
-import { parseSabnzbdConfig } from "./acquisition/acquisitionConfig";
-import { createSabnzbdClient } from "./acquisition/sabnzbd";
+import {
+  parseSabnzbdConfig,
+  parseSabnzbdMachines,
+} from "./acquisition/acquisitionConfig";
+import { createSabnzbdClient, type SabnzbdClient } from "./acquisition/sabnzbd";
 import { createAcquisitionRepository } from "./acquisition/acquisitionRepository";
 import { createAcquisitionService } from "./acquisition/acquisitionService";
 import {
@@ -469,6 +472,7 @@ export async function createNativeRuntime({
   // And once more for the downloader: a declared client whose key is missing
   // would present as downloads that are accepted and never start.
   const sabnzbdConfig = parseSabnzbdConfig(environment);
+  const sabnzbdMachines = parseSabnzbdMachines(environment);
   // And for the importer: a download root that is not absolute would resolve
   // against whatever directory the service happened to start in.
   const importConfig = parseImportConfig(environment);
@@ -1481,6 +1485,23 @@ export async function createNativeRuntime({
             ? {}
             : { timeoutMs: sabnzbdConfig.timeoutMs }),
         });
+        // Other machines' clients, made once each and only when asked for.
+        const machineClients = new Map<string, SabnzbdClient>();
+        const sabFor = (machine: string): SabnzbdClient | undefined => {
+          const known = machineClients.get(machine);
+          if (known) return known;
+          const config = sabnzbdMachines.get(machine);
+          if (!config) return undefined;
+          const client = createSabnzbdClient({
+            baseUrl: config.baseUrl,
+            apiKey: environment[config.apiKeyEnv] as string,
+            ...(sabnzbdConfig.timeoutMs === undefined
+              ? {}
+              : { timeoutMs: sabnzbdConfig.timeoutMs }),
+          });
+          machineClients.set(machine, client);
+          return client;
+        };
         return {
           repository,
           sab,
@@ -1489,6 +1510,9 @@ export async function createNativeRuntime({
             indexers: indexerRegistry,
             sab,
             category: sabnzbdConfig.category,
+            // This machine's client is the one configured above.
+            machine: workerName,
+            sabFor,
           }),
           fallback: createAcquisitionFallback({
             repository,
@@ -1749,6 +1773,7 @@ export async function createNativeRuntime({
           repository: importing.repository,
           queue,
           downloadRoot: importConfig.downloadRoot,
+          machine: workerName,
           /*
            * The library a kind of media belongs in, from the configured
            * definitions. A caller cannot influence it; asking for a kind
@@ -1781,6 +1806,9 @@ export async function createNativeRuntime({
             const target = context?.target;
             return {
               downloadPath: record.downloadPath,
+              ...(record.downloadMachine
+                ? { downloadMachine: record.downloadMachine }
+                : {}),
               target: {
                 kind: record.targetKind as
                   | "movie"
@@ -1805,7 +1833,9 @@ export async function createNativeRuntime({
   const handOffFinishedDownloads =
     acquisition && importing && importStarter
       ? createImportHandoff({
-          listFinished: () => acquisition.repository.listReadyForImport(),
+          // The ones this machine downloaded: the files are on its disk.
+          listFinished: () =>
+            acquisition.repository.listReadyForImport(100, workerName),
           withImports: (ids) =>
             importing.repository.acquisitionsWithImports(ids),
           start: importStarter,
@@ -2076,6 +2106,7 @@ export async function createNativeRuntime({
       [GARBAGE_JOB_TYPES.collect]: collectGarbageJob,
       ...(importing
         ? createImportJobHandlers(importing.service, importing.repository, {
+            machine: workerName,
             ...(handOffFinishedDownloads
               ? { handOff: handOffFinishedDownloads }
               : {}),

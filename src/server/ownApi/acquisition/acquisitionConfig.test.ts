@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { parseSabnzbdConfig } from "./acquisitionConfig";
+import { parseSabnzbdConfig, parseSabnzbdMachines } from "./acquisitionConfig";
 
 const KEY = "SEYIRLIK_SABNZBD_API_KEY";
 
@@ -119,5 +119,42 @@ describe("declaring the download client", () => {
     expect(() => parseSabnzbdConfig(environment(declaration))).toThrow(
       /SEYIRLIK_SABNZBD is invalid/,
     );
+  });
+});
+
+describe("every machine's download client", () => {
+  it("reads each machine's address and the variable holding its key", () => {
+    const machines = parseSabnzbdMachines({
+      SEYIRLIK_SABNZBD_MACHINES: JSON.stringify({
+        MSI: { baseUrl: "http://100.112.168.11:8080/", apiKeyEnv: "KEY_MSI" },
+        Server: { baseUrl: "http://127.0.0.1:8080", apiKeyEnv: "KEY_SERVER" },
+      }),
+      KEY_MSI: "a",
+      KEY_SERVER: "b",
+    });
+    expect(machines.get("MSI")).toEqual({
+      baseUrl: "http://100.112.168.11:8080",
+      apiKeyEnv: "KEY_MSI",
+    });
+    expect([...machines.keys()]).toEqual(["MSI", "Server"]);
+  });
+
+  it("is empty when absent and refuses an entry it cannot use", () => {
+    expect(parseSabnzbdMachines({}).size).toBe(0);
+    expect(() =>
+      parseSabnzbdMachines({
+        SEYIRLIK_SABNZBD_MACHINES: JSON.stringify({
+          MSI: { baseUrl: "http://x:8080", apiKeyEnv: "KEY_MSI" },
+        }),
+      }),
+    ).toThrow(/KEY_MSI is empty/);
+    expect(() =>
+      parseSabnzbdMachines({
+        SEYIRLIK_SABNZBD_MACHINES: JSON.stringify({
+          MSI: { baseUrl: "ftp://x", apiKeyEnv: "KEY_MSI" },
+        }),
+        KEY_MSI: "a",
+      }),
+    ).toThrow(/http or https/);
   });
 });
