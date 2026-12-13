@@ -309,6 +309,7 @@ import { createBackupRepository } from "./system/backupRepository";
 import type { RestartController } from "../restartController";
 import type { StartupPhaseReporter } from "../startup/startupCoordinator";
 import type { PlaybackSessionManager } from "../../lib/playback-planner/playbackSessionManager";
+import { localProcessingPaths } from "./pool/portablePaths";
 import {
   createMachineRegistry,
   createMachineRoutes,
@@ -1974,6 +1975,27 @@ export async function createNativeRuntime({
     environment.SEYIRLIK_MEDIA_CONCURRENCY,
   );
   const workerRank = parseWorkerRank(environment.SEYIRLIK_WORKER_RANK);
+  /*
+   * A processing job names its source and its publish folder as absolute
+   * paths under the media root of the machine that queued it. A pool machine
+   * may mount the library elsewhere (the Mac), so it re-roots both from the
+   * job's portable relative path before encoding.
+   */
+  const onThisMachine = <R extends { run(input: never): unknown }>(
+    runner: R,
+  ): R =>
+    inPool
+      ? ({
+          ...runner,
+          run: (input: Parameters<R["run"]>[0]) =>
+            runner.run(
+              localProcessingPaths(
+                input as unknown as Parameters<typeof localProcessingPaths>[0],
+                mediaRoot,
+              ) as never,
+            ),
+        } as R)
+      : runner;
   const worker = createWorker({
     queue,
     /*
@@ -2028,46 +2050,48 @@ export async function createNativeRuntime({
          * consumer of that volume with no opinion about whether it was there.
          */
         storageGuard,
-        processingRunner: createProcessingJobRunner({
-          // How the processing page names this machine beside its encoder.
-          workerName,
-          ...(driveUploads ? { driveUploads } : {}),
-          ...(publicationCache ? { publicationCache } : {}),
-          store: processingJobs,
-          paths: renditionPaths,
-          registry: renditionRegistry,
-          mediaRoot,
-          // Polls rather than reading the cached flag: an encode can fail
-          // within the same second the volume goes, before the watchdog's
-          // next tick.
-          storageAvailableFn: () => storageWatchdog.poll(),
-          // Which volume, so the failure reads "Expansion became unavailable"
-          // rather than leaving an operator to work out which drive is missing.
-          missingRootsFn: () => storageWatchdog.missingRoots,
-          /*
-           * The runner refuses to start against a guarded volume and reports
-           * every classified failure back into it. Both directions matter: the
-           * first is what stops a queued backlog being thrown at a failing
-           * drive one title at a time, and the second is what turns the first
-           * `EIO` into a fact that outlives the process that saw it.
-           */
-          storageGuard,
-          /*
-           * The same probe the guard uses. A job that claimed its workspace on
-           * a particular volume is held to that volume on every later attempt,
-           * which is what makes recovery safe after a restart that happened
-           * while the disk was absent.
-           */
-          ...(volumeIdentityProbe
-            ? { scratchIdentityProbe: volumeIdentityProbe }
-            : {}),
-          ...(ffmpegPath ? { ffmpegPath } : {}),
-          ...(ffprobePath ? { ffprobePath } : {}),
-          ...(softwareTranscodeThreads === undefined
-            ? {}
-            : { softwareThreads: softwareTranscodeThreads }),
-          originalLanguageFor,
-        }),
+        processingRunner: onThisMachine(
+          createProcessingJobRunner({
+            // How the processing page names this machine beside its encoder.
+            workerName,
+            ...(driveUploads ? { driveUploads } : {}),
+            ...(publicationCache ? { publicationCache } : {}),
+            store: processingJobs,
+            paths: renditionPaths,
+            registry: renditionRegistry,
+            mediaRoot,
+            // Polls rather than reading the cached flag: an encode can fail
+            // within the same second the volume goes, before the watchdog's
+            // next tick.
+            storageAvailableFn: () => storageWatchdog.poll(),
+            // Which volume, so the failure reads "Expansion became unavailable"
+            // rather than leaving an operator to work out which drive is missing.
+            missingRootsFn: () => storageWatchdog.missingRoots,
+            /*
+             * The runner refuses to start against a guarded volume and reports
+             * every classified failure back into it. Both directions matter: the
+             * first is what stops a queued backlog being thrown at a failing
+             * drive one title at a time, and the second is what turns the first
+             * `EIO` into a fact that outlives the process that saw it.
+             */
+            storageGuard,
+            /*
+             * The same probe the guard uses. A job that claimed its workspace on
+             * a particular volume is held to that volume on every later attempt,
+             * which is what makes recovery safe after a restart that happened
+             * while the disk was absent.
+             */
+            ...(volumeIdentityProbe
+              ? { scratchIdentityProbe: volumeIdentityProbe }
+              : {}),
+            ...(ffmpegPath ? { ffmpegPath } : {}),
+            ...(ffprobePath ? { ffprobePath } : {}),
+            ...(softwareTranscodeThreads === undefined
+              ? {}
+              : { softwareThreads: softwareTranscodeThreads }),
+            originalLanguageFor,
+          }),
+        ),
         scanStore,
         catalogue,
         fileSystem: createNodeScannerFileSystem(mediaRoot),
