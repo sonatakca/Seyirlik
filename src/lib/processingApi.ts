@@ -226,13 +226,16 @@ export interface ProcessingJob {
    *
    * Only `storage-unavailable` comes back on its own. The other two mean a
    * person has to look: `storage-quarantined` is an established I/O fault, and
-   * `recovery-pending` is an attempt whose ending nobody observed.
+   * `recovery-pending` is an attempt whose ending nobody observed. `machine`
+   * is the machine running it having been freed; it continues when that
+   * machine is put back to work.
    */
   pausedReason:
     | "operator"
     | "storage-unavailable"
     | "storage-quarantined"
     | "recovery-pending"
+    | "machine"
     | null;
   /**
    * The checkpointed build's position.
@@ -916,4 +919,49 @@ export function getVolumeSpace(options?: {
   signal?: AbortSignal;
 }): Promise<{ volumes: VolumeSpace[] }> {
   return ownApiClient.request("/processing/space", options);
+}
+
+/** One machine of the pool, as it last described itself. */
+export interface PoolMachine {
+  name: string;
+  /** Heard from within the last minute. */
+  online: boolean;
+  capabilities: Array<
+    "library" | "downloads" | "encode" | "trickplay" | "transcribe"
+  >;
+  /** Lower is offered work first. */
+  rank: number;
+  platform: string;
+  /** `adapter:encoder`, once the machine has detected one. */
+  encoder: string | null;
+  release: string | null;
+  freeScratchBytes: number | null;
+  freeDownloadBytes: number | null;
+  mediaSlotsFree: number | null;
+  /** False while it may start no long work of its own accord (on battery). */
+  accepting: boolean;
+  /** Whether a person has it working. False is freed. */
+  enabled: boolean;
+  startedAt: string;
+  lastSeenAt: string;
+}
+
+export function listPoolMachines(options?: {
+  signal?: AbortSignal;
+}): Promise<{ machines: PoolMachine[] }> {
+  return ownApiClient.request("/processing/machines", options);
+}
+
+/**
+ * Puts a machine to work, or frees it: freed, it takes nothing new and its
+ * running encodes pause where they stand.
+ */
+export function setPoolMachineWorking(
+  name: string,
+  working: boolean,
+): Promise<{ machine: string; enabled: boolean }> {
+  return ownApiClient.request(
+    `/processing/machines/${encodeURIComponent(name)}/${working ? "work" : "free"}`,
+    { method: "POST" },
+  );
 }

@@ -124,7 +124,13 @@ export function canResume(
   return (
     (job.pauseRequested || job.state === "paused") &&
     !job.cancellationRequested &&
-    job.pausedReason !== "storage-unavailable"
+    job.pausedReason !== "storage-unavailable" &&
+    /*
+     * Its machine was freed, and putting the machine back to work is what
+     * continues it. Continuing the one job would wake an encoder the machine's
+     * next heartbeat pauses again.
+     */
+    job.pausedReason !== "machine"
   );
 }
 
@@ -181,7 +187,7 @@ export function isOperatorHeld(
 /**
  * What the row's chip says about a pause, and how loudly.
  *
- * Four reasons reach the client and they ask different things of the reader,
+ * Five reasons reach the client and they ask different things of the reader,
  * but the row used to name only two of them: anything that was not the volume
  * going away was labelled "Paused". A quarantine raised by a real I/O fault
  * therefore read exactly like a person pressing the button — the one case
@@ -203,6 +209,8 @@ export function pausedReasonChip(
       return { labelKey: "processing.pausedByStorage", tone: "muted" };
     case "operator":
       return { labelKey: "processing.pausedByOperator", tone: "muted" };
+    case "machine":
+      return { labelKey: "processing.pausedByMachine", tone: "muted" };
   }
 }
 
