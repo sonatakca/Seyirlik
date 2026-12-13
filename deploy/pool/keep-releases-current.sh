@@ -18,7 +18,10 @@
 # For this Mac it is deploy/pool/stage-mac-release.sh.
 set -uo pipefail
 
-repo="${SEYIRLIK_REPO:-$HOME/Documents/Development/Media-Server}"
+# A bare mirror of the public repository outside ~/Documents: launchd jobs
+# may not read Documents (macOS privacy), and the mirror never has a working
+# tree anyone edits. install-mac.sh creates it.
+repo="${SEYIRLIK_REPO:-$HOME/Library/Application Support/Seyirlik/repo.git}"
 server="${SEYIRLIK_SERVER_HOST:-sonat@100.71.12.79}"
 msi="${SEYIRLIK_MSI_HOST:-sonat@100.112.168.11}"
 mac_app="${SEYIRLIK_MAC_APP:-$HOME/Library/Application Support/Seyirlik/app}"
@@ -51,7 +54,7 @@ if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || [ -z "$version" ]; then
   exit 0
 fi
 if ! $git -C "$repo" cat-file -e "$sha^{commit}" 2>/dev/null; then
-  $git -C "$repo" fetch -q origin 2>/dev/null
+  $git -C "$repo" fetch -q origin '+refs/heads/main:refs/heads/main' 2>/dev/null
   if ! $git -C "$repo" cat-file -e "$sha^{commit}" 2>/dev/null; then
     log "server runs ${sha:0:7}, which this repository does not have"
     exit 0
