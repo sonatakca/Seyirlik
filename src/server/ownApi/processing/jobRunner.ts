@@ -818,6 +818,13 @@ export function createProcessingJobRunner(deps: ProcessingJobRunnerDeps) {
       state: "running",
       startedAt: new Date(),
       finishedAt: null,
+      /*
+       * The machine is recorded the moment an attempt starts, not at planning.
+       * On a pool, `findInterrupted` and `listPaused` use it to tell this
+       * machine's abandoned work from another machine's live work, and an
+       * attempt that dies before planning would otherwise belong to nobody.
+       */
+      ...(workerName ? { processedBy: workerName } : {}),
       stageProgress: 0,
       overallProgress: 0,
       speed: null,
