@@ -2237,7 +2237,19 @@ export async function createNativeRuntime({
   };
   const machineHeartbeat = async (starting = false) => {
     try {
-      await machineRegistry.heartbeat(await describeMachine(), { starting });
+      const { enabled } = await machineRegistry.heartbeat(
+        await describeMachine(),
+        { starting },
+      );
+      /*
+       * Freed from the processing page. The queue already refuses this
+       * machine new work; what is left is an encode it claimed in the instant
+       * before, which this pauses. Repeated every beat because it costs one
+       * statement that changes nothing once done.
+       */
+      if (!enabled && processingWorker) {
+        await processingJobs.pauseForMachine(workerName);
+      }
     } catch (error) {
       console.warn(
         "[Seyirlik] Could not record this machine in the pool:",
@@ -2596,6 +2608,7 @@ export async function createNativeRuntime({
       registry: renditionRegistry,
       originalLanguageFor,
       packageIndex,
+      machines: machineRegistry,
     }),
     ...(tmdb
       ? [

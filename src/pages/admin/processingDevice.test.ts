@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { processingDeviceLabel } from "./processingDevice";
+import { machineActivity, processingDeviceLabel } from "./processingDevice";
 
 describe("processingDeviceLabel", () => {
   it("names the machine and its encoder once a worker has planned the job", () => {
@@ -30,5 +30,29 @@ describe("processingDeviceLabel", () => {
         state: "running",
       }),
     ).toBe("NVIDIA NVENC");
+  });
+});
+
+describe("machineActivity", () => {
+  it("says freed before anything else, even for a machine that is off", () => {
+    expect(
+      machineActivity({ enabled: false, online: false, mediaSlotsFree: 1 }),
+    ).toBe("freed");
+  });
+
+  it("tells off, encoding and waiting apart for a machine at work", () => {
+    expect(
+      machineActivity({ enabled: true, online: false, mediaSlotsFree: 1 }),
+    ).toBe("offline");
+    expect(
+      machineActivity({ enabled: true, online: true, mediaSlotsFree: 0 }),
+    ).toBe("busy");
+    expect(
+      machineActivity({ enabled: true, online: true, mediaSlotsFree: 1 }),
+    ).toBe("idle");
+    // A machine that does not encode reports no slots; it is not busy.
+    expect(
+      machineActivity({ enabled: true, online: true, mediaSlotsFree: null }),
+    ).toBe("idle");
   });
 });

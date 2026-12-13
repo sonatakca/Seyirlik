@@ -16,6 +16,7 @@ import {
 import { isPathInsideRoot } from "../../pathSecurity";
 import type { CatalogueRepository } from "../catalogue/catalogueRepository";
 import type { JobQueue } from "../tasks/jobQueue";
+import type { MachineRegistry } from "../pool/machineRegistry";
 import {
   detectHardware,
   type HardwareReport,
@@ -25,6 +26,7 @@ import {
   ACTIVE_LISTING_CEILING,
   HISTORY_LISTING_CEILING,
   type ProcessingJobRecord,
+  type ProcessingPauseReason,
   type ProcessingJobStore,
   type ProcessingState,
 } from "./jobStore";
@@ -99,6 +101,11 @@ export interface ProcessingRoutesOptions {
    * same thing about whether a title is processed.
    */
   packageIndex?: PackageIndex;
+  /**
+   * The pool's machines, for putting one to work or freeing it. Without it
+   * those two routes are not offered.
+   */
+  machines?: Pick<MachineRegistry, "list" | "setEnabled">;
 }
 
 /**
@@ -314,6 +321,7 @@ export function createProcessingRoutes({
   storageGuard = createPermissiveStorageGuard(),
   storageIncidents,
   packageIndex = createPackageIndex(),
+  machines,
 }: ProcessingRoutesOptions): RouteDefinition[] {
   const resolvedMediaRoot = path.resolve(mediaRoot);
 
@@ -375,6 +383,60 @@ export function createProcessingRoutes({
     ...(originalLanguageFor ? { originalLanguageFor } : {}),
   });
   const { locateSource, statSource, existingPackage, analyse } = enqueuer;
+
+  /**
+   * Lifts a job's pause and gives it its one executable attempt.
+   *
+   * The order is the one the resume route explains: the job is made eligible
+   * first and queued second, so a failure between the two leaves a job queued
+   * with nothing to run it — which the next press repairs — and never an
+   * attempt on the queue for a job still marked paused. What is lifted is the
+   * request; a job a worker still holds stays `paused` until that worker has
+   * actually woken its encoder and written `running` itself.
+   *
+   * Given `onlyReason`, a job paused for any other reason is left alone and
+   * this returns false.
+   */
+  const liftPause = async (
+    job: ProcessingJobRecord,
+    onlyReason?: ProcessingPauseReason,
+  ): Promise<boolean> => {
+    const lifted = await store.resume(job.id, onlyReason, "paused");
+    if (onlyReason && !lifted) return false;
+    const attempt = await enqueuer.ensureAttempt(job);
+    /*
+     * A job nobody is holding has no encoder to wake, so there is nothing to
+     * wait for and `queued` is the honest description of it. That also
+     * covers the job left `running` by a worker that died: it is not
+     * running, and saying so is the whole point of resuming.
+     */
+    if (attempt.status !== "running") {
+      await store.update(job.id, { state: "queued" });
+    }
+    await store.setCurrentAttempt(job.id, attempt.queueJobId);
+    if (!attempt.adopted) {
+      await store.appendEvent({
+        processingJobId: job.id,
+        stage: "waiting",
+        message: "Resumed. Queued for a new processing attempt.",
+        detail: { queueJobId: attempt.queueJobId },
+      });
+    }
+    return true;
+  };
+
+  /** A machine name from a path, or a 404 for one the pool has never seen. */
+  const requireMachine = async (value: unknown): Promise<string> => {
+    const name = String(value ?? "").trim();
+    const known =
+      name.length > 0 &&
+      name.length <= 64 &&
+      (await machines!.list()).some((machine) => machine.name === name);
+    if (!known) {
+      throw new OwnApiError("MACHINE_NOT_FOUND", "No such machine.", 404);
+    }
+    return name;
+  };
 
   /**
    * The queue attempt currently responsible for a durable job, if any.
@@ -599,6 +661,79 @@ export function createProcessingRoutes({
           row.mediaFileId !== null,
       )
       .map((row) => ({ itemId: row.itemId, mediaFileId: row.mediaFileId }));
+  }
+
+  /**
+   * Freeing a machine, and putting it back to work.
+   *
+   * The two run in opposite orders, and the order is the safety property.
+   *
+   * Freeing closes the machine first and pauses its encodes second. Closed, it
+   * can claim nothing, so the list of encodes to pause cannot grow behind the
+   * statement that pauses them — except by a claim already in flight, which
+   * the machine's own heartbeat pauses within seconds (`pauseForMachine` is
+   * idempotent for exactly that).
+   *
+   * Working lifts the pauses first and opens the machine second. Opened first,
+   * the machine could claim one of its own held attempts while the job still
+   * read paused, refuse it at the door, and end that attempt — and the one
+   * `ensureAttempt` made to replace it would no longer be pinned to the
+   * machine whose disk holds the job's checkpoints.
+   */
+  function machineSwitchRoutes(): RouteDefinition[] {
+    return [
+      {
+        method: "POST",
+        path: "/processing/machines/:name/free",
+        access: "admin",
+        handle: async (context) => {
+          context.requirePrincipal();
+          const name = await requireMachine(context.params.name);
+          await machines!.setEnabled(name, false);
+          const paused = await store.pauseForMachine(name);
+          sendData(context.response, context.requestId, {
+            machine: name,
+            enabled: false,
+            paused: paused.length,
+          });
+        },
+      },
+      {
+        method: "POST",
+        path: "/processing/machines/:name/work",
+        access: "admin",
+        handle: async (context) => {
+          context.requirePrincipal();
+          const name = await requireMachine(context.params.name);
+          let resumed = 0;
+          let unresumed = 0;
+          for (const job of await store.listPaused("machine", name)) {
+            try {
+              if (await liftPause(job, "machine")) resumed += 1;
+            } catch (error) {
+              /*
+               * Its pause is lifted, so the machine still picks up its pinned
+               * attempt once open; one with no attempt left reads paused with
+               * nothing requested, which is the state its own continue press
+               * finishes. Neither is a reason to keep the machine closed.
+               */
+              unresumed += 1;
+              console.warn(
+                `[Seyirlik] Could not requeue ${job.id} while putting ${name} to work:`,
+                error instanceof Error ? error.message : String(error),
+              );
+            }
+          }
+          await machines!.setEnabled(name, true);
+          sendData(context.response, context.requestId, {
+            machine: name,
+            enabled: true,
+            resumed,
+            unresumed,
+          });
+        },
+      },
+    ];
   }
 
   return [
@@ -1598,32 +1733,14 @@ export function createProcessingRoutes({
          * until then the row reads `paused` with no pause requested — which is
          * precisely "resuming", and is what the queue page renders.
          */
-        await store.resume(id, undefined, "paused");
-        const attempt = await enqueuer.ensureAttempt(job);
-        const executing = attempt.status === "running";
-        /*
-         * A job nobody is holding has no encoder to wake, so there is nothing to
-         * wait for and `queued` is the honest description of it. That also
-         * covers the job left `running` by a worker that died: it is not
-         * running, and saying so is the whole point of this route.
-         */
-        if (!executing) {
-          await store.update(id, { state: "queued" });
-        }
-        await store.setCurrentAttempt(id, attempt.queueJobId);
-        if (!attempt.adopted) {
-          await store.appendEvent({
-            processingJobId: id,
-            stage: "waiting",
-            message: "Resumed. Queued for a new processing attempt.",
-            detail: { queueJobId: attempt.queueJobId },
-          });
-        }
+        await liftPause(job);
         sendData(context.response, context.requestId, {
           job: toJobDto((await store.get(id))!),
         });
       },
     },
+
+    ...(machines ? machineSwitchRoutes() : []),
 
     {
       method: "POST",

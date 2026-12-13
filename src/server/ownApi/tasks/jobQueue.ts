@@ -100,6 +100,9 @@ export interface ClaimFilter {
    * This machine's place in the pool; lower is preferred. With it, an
    * unpinned job of a ranked type is left for a better machine that is on,
    * accepting work and able to take it. See `workers` (migration 055).
+   *
+   * A machine freed from the processing page (`workers.enabled`, migration
+   * 057) claims nothing at all, and is never the better machine.
    */
   rank?: number;
   /** Ranked by machines that encode and have a media slot free. */
@@ -492,6 +495,13 @@ export function createJobQueue(pool: DatabasePool): JobQueue {
              AND ($3::text[] IS NULL OR job_type = ANY($3::text[]))
              AND ($4::text[] IS NULL OR job_type <> ALL($4::text[]))
              AND (machine IS NULL OR machine = $5::text)
+             -- A machine a person has freed takes nothing, whatever it is.
+             -- Here rather than in the worker, so the choice holds from the
+             -- moment it is made and across every restart.
+             AND NOT EXISTS (
+               SELECT 1 FROM workers freed
+                WHERE freed.name = $5::text AND NOT freed.enabled
+             )
              -- Placement: an unpinned ranked job waits for a better machine
              -- that is on and could take it now. Pinned work is already this
              -- machine's, and a machine with no rank defers to nobody.
@@ -502,6 +512,7 @@ export function createJobQueue(pool: DatabasePool): JobQueue {
                  SELECT 1 FROM workers w
                   WHERE w.name <> $5::text
                     AND w.accepting
+                    AND w.enabled
                     AND w.last_seen_at > now() - make_interval(secs => $10)
                     AND w.rank < $7::int
                     AND (

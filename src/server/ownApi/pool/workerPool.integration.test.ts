@@ -300,6 +300,90 @@ integration("a pool of machines on one queue", () => {
     expect(moved.map((job) => job.id)).toEqual([present]);
   });
 
+  it("gives a freed machine nothing, and does not wait for it", async () => {
+    const registry = createMachineRegistry(pool);
+    await machineOnline("MSI", 10, ["downloads", "encode"]);
+    await machineOnline("Mac", 20, ["encode"]);
+    expect(await registry.setEnabled("MSI", false)).toBe(true);
+    expect(await registry.setEnabled("Nobody", false)).toBe(false);
+
+    const pinned = await queue.enqueue({
+      jobType: JOB_TYPES.mediaProcess,
+      machine: "MSI",
+    });
+    const open = await queue.enqueue({ jobType: JOB_TYPES.mediaProcess });
+    await queue.enqueue({ jobType: JOB_TYPES.libraryScan });
+
+    // Not its own pinned encode, not short work, nothing.
+    expect(await ranked("MSI", 10)).toBeNull();
+    // And it is no longer the better machine an open encode waits for.
+    expect((await ranked("Mac", 20, [JOB_TYPES.mediaProcess]))?.id).toBe(open);
+
+    // Its own heartbeat reads the choice and never writes over it.
+    const beat = await registry.heartbeat({
+      name: "MSI",
+      capabilities: ["encode"],
+      rank: 10,
+      platform: "test",
+      encoder: null,
+      release: "test-release",
+      freeScratchBytes: null,
+      freeDownloadBytes: null,
+      mediaSlotsFree: 1,
+      accepting: true,
+      sabnzbdUrl: null,
+    });
+    expect(beat.enabled).toBe(false);
+    expect(
+      (await registry.list()).find((machine) => machine.name === "MSI")
+        ?.enabled,
+    ).toBe(false);
+
+    await registry.setEnabled("MSI", true);
+    expect((await ranked("MSI", 10, [JOB_TYPES.mediaProcess]))?.id).toBe(
+      pinned,
+    );
+  });
+
+  it("pauses only a freed machine's running encodes, keeping any pause already there", async () => {
+    const encoding = await runningJob(`encoding-${randomUUID()}`, "Mac");
+    const heldByHand = await runningJob(`held-${randomUUID()}`, "Mac");
+    const elsewhere = await runningJob(`elsewhere-${randomUUID()}`, "MSI");
+    const waiting = await runningJob(`waiting-${randomUUID()}`, "Mac");
+    await pool.query(
+      "UPDATE processing_jobs SET paused_reason = NULL, pause_requested = false",
+    );
+    await pool.query(
+      "UPDATE processing_jobs SET pause_requested = true, paused_reason = 'operator' WHERE id = $1",
+      [heldByHand],
+    );
+    await pool.query(
+      "UPDATE processing_jobs SET state = 'queued' WHERE id = $1",
+      [waiting],
+    );
+
+    expect(await jobs.pauseForMachine("Mac")).toEqual([encoding]);
+    // Again, as every heartbeat repeats it: nothing left to do.
+    expect(await jobs.pauseForMachine("Mac")).toEqual([]);
+
+    const read = async (id: string) => (await jobs.get(id))!;
+    expect(await read(encoding)).toMatchObject({
+      pauseRequested: true,
+      pausedReason: "machine",
+    });
+    expect((await read(heldByHand)).pausedReason).toBe("operator");
+    expect((await read(elsewhere)).pauseRequested).toBe(false);
+    expect((await read(waiting)).pauseRequested).toBe(false);
+    expect(
+      (await jobs.listPaused("machine", "Mac")).map((job) => job.id),
+    ).toEqual([encoding]);
+
+    // The storage returning cannot lift it, and lifting it is a resume.
+    expect(await jobs.listPaused("storage-unavailable", "Mac")).toEqual([]);
+    expect(await jobs.resume(encoding, "machine", "paused")).toBe(true);
+    expect((await read(encoding)).pauseRequested).toBe(false);
+  });
+
   it("tells a release that the database has moved past it", async () => {
     expect(await readNewerMigrations(pool)).toEqual([]);
     await pool.query(
