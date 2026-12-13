@@ -551,3 +551,61 @@ export function describeJoinMismatch(
     return "a different decoder configuration from the reference";
   return undefined;
 }
+
+/**
+ * The RFC 6381 codec string for an HEVC rendition, read from its `hvcC` box.
+ *
+ * FFmpeg's HLS muxer writes this string into the master, but older builds do
+ * not derive it from the bitstream: they print a fixed `.4.` compatibility
+ * field and a fixed `B01` constraint field for every HEVC stream. `B01` is not
+ * a byte (each constraint field is one, two hex digits at most), so Chromium
+ * refuses every variant and hls.js reports `manifestIncompatibleCodecsError`.
+ * The Mac's FFmpeg is such a build; the Windows machines' write `b0`. Read
+ * here (ISO/IEC 14496-15, Annex E), the string is the same on every machine
+ * because it comes from the same bytes.
+ *
+ * Returns null for anything that is not an HEVC sample entry, so callers keep
+ * whatever FFmpeg said for other codecs.
+ */
+export function hevcCodecStringFromInit(buffer: Buffer): string | null {
+  let result: string | null = null;
+  walkBoxes(buffer, (box) => {
+    if (box.type !== "stsd" || result !== null) return;
+    const entry = box.payload + 8;
+    if (entry + 8 + VISUAL_SAMPLE_ENTRY_HEADER > box.end) return;
+    const format = buffer.toString("latin1", entry + 4, entry + 8);
+    if (format !== "hvc1" && format !== "hev1") return;
+    const size = buffer.readUInt32BE(entry);
+    walkBoxes(
+      buffer,
+      (child) => {
+        if (child.type !== "hvcC" || child.payload + 13 > child.end) return;
+        const at = child.payload;
+        const profileByte = buffer[at + 1]!;
+        const space = ["", "A", "B", "C"][profileByte >> 6]!;
+        const tier = profileByte & 0x20 ? "H" : "L";
+        const profile = profileByte & 0x1f;
+        const compatibility = buffer.readUInt32BE(at + 2);
+        let reversed = 0;
+        for (let bit = 0; bit < 32; bit += 1) {
+          if (compatibility & (1 << bit)) reversed |= 1 << (31 - bit);
+        }
+        const constraints = [...buffer.subarray(at + 6, at + 12)];
+        while (constraints.length > 0 && constraints.at(-1) === 0) {
+          constraints.pop();
+        }
+        const level = buffer[at + 12]!;
+        result = [
+          format,
+          `${space}${profile}`,
+          (reversed >>> 0).toString(16).toUpperCase(),
+          `${tier}${level}`,
+          ...constraints.map((byte) => byte.toString(16).toUpperCase()),
+        ].join(".");
+      },
+      entry + 8 + VISUAL_SAMPLE_ENTRY_HEADER,
+      Math.min(entry + size, box.end),
+    );
+  });
+  return result;
+}

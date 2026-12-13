@@ -21,6 +21,7 @@ import { parseMediaPlaylist } from "../playlist";
 import { probePackagedVideo } from "../probePackaged";
 import { ALIGNMENT_EPSILON_SECONDS } from "../profile";
 import {
+  hevcCodecStringFromInit,
   readEpochJoinKey,
   readFragmentTiming,
   readInitSegment,
@@ -384,4 +385,26 @@ export async function readRenditionJoinKey(
     playlist.map.byteRange.length,
   );
   return readEpochJoinKey(init);
+}
+
+/**
+ * A rendition's HEVC codec string, from its own initialisation segment.
+ * Null when the rendition is not HEVC. See `hevcCodecStringFromInit`.
+ */
+export async function readRenditionHevcCodecString(
+  epochDirectory: string,
+  rendition: { mediaPath: string; playlistPath: string },
+): Promise<string | null> {
+  const playlist = parseMediaPlaylist(
+    await readFile(
+      path.join(epochDirectory, ...rendition.playlistPath.split("/")),
+      "utf8",
+    ),
+  );
+  const init = await readRange(
+    path.join(epochDirectory, ...rendition.mediaPath.split("/")),
+    playlist.map.byteRange.offset,
+    playlist.map.byteRange.length,
+  );
+  return hevcCodecStringFromInit(init);
 }
