@@ -14,7 +14,7 @@ set -euo pipefail
 
 version="$1"
 sha="$2"
-repo="${SEYIRLIK_REPO:-$HOME/Documents/Development/Media-Server}"
+repo="${SEYIRLIK_REPO:-$HOME/Library/Application Support/Seyirlik/repo.git}"
 base="$HOME/Library/Application Support/Seyirlik"
 app="$base/app"
 env_file="$base/config/worker.env"

@@ -50,6 +50,13 @@ fi
 
 cp "$here/keep-releases-current.sh" "$bin/keep-releases-current.sh"
 
+# The release job reads commits from its own bare mirror: launchd jobs may
+# not read ~/Documents, where the working checkout lives.
+mirror="$base/repo.git"
+if [ ! -d "$mirror" ]; then
+  /usr/bin/git clone -q --bare https://github.com/sonatakca/Seyirlik.git "$mirror"
+fi
+
 cat >"$bin/drive-mount.sh" <<EOF
 #!/bin/bash
 # Google Drive at $mount_point, the same folder the server mounts as D:.
