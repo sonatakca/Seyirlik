@@ -1,29 +1,44 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import {
   DEFLATE_MS,
   INFLATE_FROM,
   INFLATE_SPRING,
+  PRESS_SINK,
+  PRESS_SINK_MS,
+  RELEASE_SPRING,
   deflateElement,
   inflated,
   playSamples,
-  renderedScale,
   springSamples,
-  squash,
+  renderedScale,
 } from "./centerToggleJelly";
 
 /**
  * The seek bubbles are the play button's lens on either side of it: they
- * inflate and deflate the same way, and every seek nudges the jelly toward
- * the jump while a ripple runs through the lens from its back edge.
+ * inflate and deflate the same way, and every seek runs a ripple through the
+ * lens from its back edge. A seek sinks the bubble like a press on the play
+ * button: evenly smaller and nudged toward the jump, for as long as the seeks
+ * keep coming or the arrow key is held, then it springs back out from
+ * wherever it sank. It only ever scales evenly, so the arrow and the number
+ * are never squashed, however fast the seeks repeat.
  *
  * Like the centre disc, nothing here fades an ancestor of the lens: its
  * layers fade on their own in PlayerOverlay, so the blur never drops out.
  */
 
-const KICK_SPRING = { stiffness: 300, damping: 8 };
-const KICK_SQUASH = 0.08;
-const KICK_PX = 4;
+const NUDGE_PX = 4;
 const RIPPLE_MS = 700;
+/** A seek with no key held (a tap, a click) lets go this long after it. */
+const RELEASE_IDLE_MS = 160;
+const SEEK_KEYS = new Set(["ArrowLeft", "ArrowRight"]);
+
+function renderedOffset(element: HTMLElement) {
+  if (typeof DOMMatrixReadOnly === "undefined") {
+    return 0;
+  }
+
+  return new DOMMatrixReadOnly(getComputedStyle(element).transform).e;
+}
 
 export function useSeekLens({
   visible,
@@ -41,10 +56,73 @@ export function useSeekLens({
   const wobbleRef = useRef<HTMLSpanElement>(null);
   const rippleRef = useRef<HTMLSpanElement>(null);
   const inflateAnimation = useRef<Animation | null>(null);
-  const kickAnimation = useRef<Animation | null>(null);
+  const sinkAnimation = useRef<Animation | null>(null);
+  const isSunk = useRef(false);
+  const isKeyHeld = useRef(false);
+  const releaseTimer = useRef<number | null>(null);
   const wasVisible = useRef<boolean | null>(null);
   const lastPulse = useRef(pulse);
   const sign = direction === "backward" ? -1 : 1;
+
+  const release = useCallback(() => {
+    if (releaseTimer.current !== null) {
+      window.clearTimeout(releaseTimer.current);
+      releaseTimer.current = null;
+    }
+
+    const element = wobbleRef.current;
+
+    if (!isSunk.current || !element) {
+      return;
+    }
+
+    isSunk.current = false;
+    // Back out from however far it sank, overshooting a little, evenly.
+    const scale = renderedScale(element) ?? PRESS_SINK;
+    const offset = renderedOffset(element);
+    sinkAnimation.current?.cancel();
+    sinkAnimation.current = playSamples(
+      element,
+      springSamples(1, RELEASE_SPRING),
+      (progress) =>
+        `translateX(${offset * progress}px) scale(${1 + (scale - 1) * progress})`,
+    );
+  }, []);
+
+  const sink = useCallback(() => {
+    const element = wobbleRef.current;
+
+    if (releaseTimer.current !== null) {
+      window.clearTimeout(releaseTimer.current);
+      releaseTimer.current = null;
+    }
+
+    if (!isKeyHeld.current) {
+      releaseTimer.current = window.setTimeout(release, RELEASE_IDLE_MS);
+    }
+
+    if (isSunk.current || !element || typeof element.animate !== "function") {
+      return;
+    }
+
+    isSunk.current = true;
+    // A seek during the spring back sinks from where the bubble is now.
+    const from = `translateX(${renderedOffset(element)}px) scale(${
+      renderedScale(element) ?? 1
+    })`;
+    sinkAnimation.current?.cancel();
+    sinkAnimation.current = element.animate(
+      [
+        { transform: from },
+        { transform: `translateX(${sign * NUDGE_PX}px) scale(${PRESS_SINK})` },
+      ],
+      {
+        duration: PRESS_SINK_MS,
+        easing: "cubic-bezier(0.33, 1, 0.68, 1)",
+        fill: "forwards",
+      },
+    );
+  }, [release, sign]);
 
   useEffect(() => {
     const element = inflateRef.current;
@@ -94,14 +172,7 @@ export function useSeekLens({
       return;
     }
 
-    kickAnimation.current?.cancel();
-    kickAnimation.current = playSamples(
-      wobbleRef.current,
-      springSamples(1, KICK_SPRING),
-      (progress) =>
-        `translateX(${sign * KICK_PX * progress}px) ${squash(KICK_SQUASH, progress)}`,
-    );
-
+    sink();
     const clip = rippleRef.current;
 
     if (!clip || typeof clip.animate !== "function") {
@@ -126,12 +197,44 @@ export function useSeekLens({
         fill: "forwards",
       },
     ).onfinish = () => ripple.remove();
-  }, [disabled, pulse, sign]);
+  }, [disabled, pulse, sign, sink]);
+
+  // Held: stay down until the key comes up. Otherwise let go once the seeks
+  // stop coming.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (SEEK_KEYS.has(event.key)) {
+        isKeyHeld.current = true;
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (SEEK_KEYS.has(event.key)) {
+        isKeyHeld.current = false;
+        release();
+      }
+    };
+    const onBlur = () => {
+      isKeyHeld.current = false;
+      release();
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [release]);
 
   useEffect(
     () => () => {
       inflateAnimation.current?.cancel();
-      kickAnimation.current?.cancel();
+      sinkAnimation.current?.cancel();
+      if (releaseTimer.current !== null) {
+        window.clearTimeout(releaseTimer.current);
+      }
     },
     [],
   );

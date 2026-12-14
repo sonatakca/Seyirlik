@@ -21,8 +21,8 @@ import { useCallback, useEffect, useRef, type PointerEvent } from "react";
 const SAMPLES_PER_SECOND = 120;
 const HOVER_SCALE = 1.1;
 /** How far a press sinks the disc; it stays there while held. */
-const PRESS_SINK = 0.9;
-const PRESS_SINK_MS = 140;
+export const PRESS_SINK = 0.9;
+export const PRESS_SINK_MS = 140;
 /** The wobble a release springs back out with, fading as the spring settles. */
 const RELEASE_WOBBLE = 0.06;
 const RELEASE_WOBBLE_RADIANS_PER_SECOND = 18;
@@ -42,7 +42,7 @@ export const INFLATE_FROM = -0.68;
 const DEFLATED = "scale(0.52, 0.44)";
 export const DEFLATE_MS = 230;
 const WOBBLE_SPRING: Spring = { stiffness: 300, damping: 7.5 };
-const RELEASE_SPRING: Spring = { stiffness: 300, damping: 8 };
+export const RELEASE_SPRING: Spring = { stiffness: 300, damping: 8 };
 
 /**
  * Samples a unit-mass damped spring from `from` (at rest velocity) to 0 until

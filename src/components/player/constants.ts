@@ -16,6 +16,8 @@ export const SEEK_FEEDBACK_OPPOSITE_HIDE_MS = 100;
 export const SEEK_FEEDBACK_HIDE_MS = 950;
 export const SEEK_FEEDBACK_FADE_RESET_MS = 260;
 export const SEEK_FEEDBACK_SPIN_MS = 1000;
+/** Seeks closer together than this swap the number without a cross-fade. */
+export const SEEK_FEEDBACK_REPEAT_MS = 250;
 
 export const DIRECT_PLAY_STARTUP_WATCHDOG_MS = 12_000;
 export const HLS_REMUX_STARTUP_WATCHDOG_MS = 20_000;

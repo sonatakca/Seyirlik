@@ -31,6 +31,8 @@ interface SeekFeedbackItem {
   visible: boolean;
   pulse: number;
   spinPulse: number;
+  /** This seek came hard on the last one: a held key or fast presses. */
+  repeated?: boolean;
 }
 
 interface PlayerOverlayProps {
@@ -169,6 +171,15 @@ function SeekFeedbackLens({
   const turn = direction === "backward" ? -360 : 360;
   const Arrow = direction === "backward" ? RotateCcw : RotateCw;
   const amount = feedback.amount > 0 ? formatSeekAmount(feedback.amount) : "";
+  // A held key or fast presses change the total every few frames: the number
+  // keeps its element and changes in place, because cross-fading copies (even
+  // one frame of an instant exit) smear the digits over each other. A seek on
+  // its own still swaps in a new copy.
+  const [numberKey, setNumberKey] = useState(amount);
+
+  if (!feedback.repeated && numberKey !== amount) {
+    setNumberKey(amount);
+  }
 
   return (
     <div
@@ -218,7 +229,7 @@ function SeekFeedbackLens({
               <span className="seyirlik-seek-feedback__number">
                 <AnimatePresence initial={false}>
                   <motion.span
-                    key={amount}
+                    key={numberKey}
                     className="absolute inset-0 flex items-center justify-center"
                     initial={{ transform: "scale(0.4)", opacity: 0 }}
                     animate={{

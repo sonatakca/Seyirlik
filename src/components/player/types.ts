@@ -119,6 +119,8 @@ export interface SeekFeedbackItem {
   visible: boolean;
   pulse: number;
   spinPulse: number;
+  /** This seek came hard on the last one: a held key or fast presses. */
+  repeated?: boolean;
 }
 
 export interface SeekFeedbackState {

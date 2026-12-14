@@ -3,6 +3,7 @@ import {
   SEEK_FEEDBACK_FADE_RESET_MS,
   SEEK_FEEDBACK_HIDE_MS,
   SEEK_FEEDBACK_OPPOSITE_HIDE_MS,
+  SEEK_FEEDBACK_REPEAT_MS,
   SEEK_FEEDBACK_SPIN_MS,
   initialSeekFeedback,
 } from "./constants";
@@ -46,6 +47,7 @@ export function useSeekFeedback({
     },
   });
   const seekFeedbackChromeHideTimerRef = useRef<number | null>(null);
+  const lastSeekAtRef = useRef({ backward: -Infinity, forward: -Infinity });
 
   const clearSeekFeedbackChromeHideTimer = useCallback(() => {
     if (seekFeedbackChromeHideTimerRef.current !== null) {
@@ -161,6 +163,10 @@ export function useSeekFeedback({
       const oppositeDirection: SeekFeedbackDirection =
         direction === "backward" ? "forward" : "backward";
       const amount = Math.abs(seconds);
+      const now = performance.now();
+      const repeated =
+        now - lastSeekAtRef.current[direction] < SEEK_FEEDBACK_REPEAT_MS;
+      lastSeekAtRef.current[direction] = now;
 
       resetSeekFeedbackSpinState(oppositeDirection);
 
@@ -211,6 +217,7 @@ export function useSeekFeedback({
             amount: currentDirection.amount + amount,
             visible: true,
             pulse: currentDirection.pulse + 1,
+            repeated,
           },
         };
       });
