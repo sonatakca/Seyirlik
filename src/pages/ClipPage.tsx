@@ -20,6 +20,7 @@ import {
 } from "../lib/clipsApi";
 import { SEO_ROBOTS } from "../lib/seo";
 import { setPageTitle } from "../lib/pageTitle";
+import { LOGIN_NEXT_PARAM } from "../lib/loginRedirect";
 
 const POLL_MS = 2_000;
 
@@ -144,6 +145,10 @@ export default function ClipPage() {
         { day: "numeric", month: "long", year: "numeric" },
       )
     : "";
+  // Signing in from here returns to the title, not to the home page.
+  const watchPath = clip
+    ? `/watch/${encodeURIComponent(clip.title.itemId)}`
+    : "/home";
 
   let content;
   if (state.status === "loading") {
@@ -287,15 +292,15 @@ export default function ClipPage() {
               {t(copied ? "clips.linkCopied" : "clips.copyLink")}
             </button>
             {signedIn ? (
-              <Link
-                to={`/watch/${encodeURIComponent(clip.title.itemId)}`}
-                className={secondaryButton}
-              >
+              <Link to={watchPath} className={secondaryButton}>
                 <Play size={15} fill="currentColor" />
                 {t("clips.watchTitle")}
               </Link>
             ) : (
-              <Link to="/login" className={secondaryButton}>
+              <Link
+                to={`/login?${LOGIN_NEXT_PARAM}=${encodeURIComponent(watchPath)}`}
+                className={secondaryButton}
+              >
                 {t("clips.signInToWatch")}
               </Link>
             )}
