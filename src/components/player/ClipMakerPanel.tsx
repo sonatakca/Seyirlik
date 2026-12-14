@@ -7,12 +7,12 @@ import {
 } from "react";
 import {
   Check,
+  Clapperboard,
   Download,
   ExternalLink,
   Link2,
   Play,
   RotateCcw,
-  Scissors,
   Share2,
   Trash2,
   X,
@@ -307,7 +307,7 @@ function ReadyClip({
       </p>
       <div className="flex items-center justify-between">
         <button type="button" className={quietButton} onClick={onNew}>
-          <Scissors size={14} />
+          <Clapperboard size={14} />
           {t("clips.newClip")}
         </button>
         <button type="button" className={quietButton} onClick={onDelete}>
@@ -460,7 +460,7 @@ export function ClipMakerPanel({
             {state.phase === "submitting" ? (
               <LoadingRing size={16} stroke={2} />
             ) : (
-              <Scissors size={16} />
+              <Clapperboard size={16} />
             )}
             {t("clips.create")}
           </button>

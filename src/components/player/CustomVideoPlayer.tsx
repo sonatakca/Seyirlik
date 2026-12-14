@@ -8,7 +8,14 @@ import {
   type PointerEvent,
 } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { Bookmark, Camera, Eye, EyeOff, Scissors, Users } from "lucide-react";
+import {
+  Bookmark,
+  Camera,
+  Clapperboard,
+  Eye,
+  EyeOff,
+  Users,
+} from "lucide-react";
 import {
   buildConfiguredHlsPlaybackSource,
   buildSubtitleStreamUrl,
@@ -5751,7 +5758,7 @@ export function CustomVideoPlayer({
               aria-label={t("clips.button")}
               aria-expanded={isClipMakerOpen}
             >
-              <Scissors size={18} />
+              <Clapperboard size={18} />
               {clipMaker.state.phase === "encoding" ||
               clipMaker.state.phase === "ready" ? (
                 <span className="absolute right-[0.55rem] top-[0.55rem] h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
