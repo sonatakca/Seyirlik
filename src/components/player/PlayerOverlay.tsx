@@ -57,15 +57,28 @@ const SEEK_FEEDBACK_SPIN_EASE = [0.16, 1, 0.3, 1] as const;
 const SEEK_FEEDBACK_NUMBER_EASE = [0.22, 1, 0.36, 1] as const;
 const CENTER_STATE_EASE = [0.16, 1, 0.3, 1] as const;
 /**
- * The play/pause disc fades layer by layer, never as a whole: fading the
- * parent of a backdrop-filter cuts the blur off from the picture for the
- * whole fade, and it pops back in at the end.
+ * The play/pause disc fades layer by layer, and nothing above it ever fades:
+ * an ancestor below full opacity cuts a backdrop-filter off from the picture,
+ * so the lens drew nothing until the fade ended and then snapped on. The
+ * inflate and deflate around the fades are in centerToggleJelly.ts.
  */
-const CENTER_LAYER_FADE = {
-  enter: { opacity: 0 },
-  rest: { opacity: 1 },
-  leave: { opacity: 0 },
-} as const;
+function centerLayerFade(reduceMotion: boolean) {
+  return {
+    enter: { opacity: 0 },
+    rest: {
+      opacity: 1,
+      transition: { duration: reduceMotion ? 0.12 : 0.14, ease: "linear" },
+    },
+    leave: {
+      opacity: 0,
+      transition: {
+        duration: reduceMotion ? 0.12 : 0.2,
+        delay: reduceMotion ? 0 : 0.03,
+        ease: "linear",
+      },
+    },
+  } as const;
+}
 
 function isSubtitleMetadataPart(part: string): boolean {
   const normalized = part.trim().toLowerCase().replace(/\s+/g, "");
@@ -184,17 +197,21 @@ export function PlayerOverlay({
     }, PLAY_PAUSE_ICON_SWAP_DURATION_MS);
   }, [displayedIsPlaying, isIconScaledOut, isPlaying]);
 
-  const centerStateTransition = {
-    duration: shouldReduceMotion ? 0.12 : 0.18,
-    ease: CENTER_STATE_EASE,
-  };
+  const isCenterShown =
+    chrome === "sahne"
+      ? isPlayPausePending || isPlayPauseLoading
+      : visible || !isPlaying || isPlayPausePending || isPlayPauseLoading;
+  const centerLayerFadeVariants = centerLayerFade(Boolean(shouldReduceMotion));
   const {
+    inflateRef: jellyInflateRef,
     swellRef: jellySwellRef,
     pressRef: jellyPressRef,
     wobbleRef: jellyWobbleRef,
     ...jelly
   } = useCenterToggleJelly({
     isPlaying,
+    // Loading takes the disc's place; it deflates while the ring fades in.
+    shown: isCenterShown && !isPlayPauseLoading,
     disabled: Boolean(shouldReduceMotion) || chrome === "sahne",
   });
 
@@ -399,16 +416,9 @@ export function PlayerOverlay({
             ? "h-28 w-28 sm:h-36 sm:w-36"
             : "h-16 w-16 sm:h-20 sm:w-20"
         } ${
-          (
-            chrome === "sahne"
-              ? isPlayPausePending || isPlayPauseLoading
-              : visible ||
-                !isPlaying ||
-                isPlayPausePending ||
-                isPlayPauseLoading
-          )
-            ? "seyirlik-player-center-toggle--visible scale-100 opacity-100"
-            : "seyirlik-player-center-toggle--hidden pointer-events-none scale-0 opacity-0"
+          isCenterShown
+            ? "seyirlik-player-center-toggle--visible"
+            : "seyirlik-player-center-toggle--hidden pointer-events-none"
         }`}
         aria-label={
           isPlayPauseLoading
@@ -451,78 +461,64 @@ export function PlayerOverlay({
               key="play-pause"
               data-testid="player-play-pause-state"
               className="absolute h-16 w-16 sm:h-20 sm:w-20"
-              variants={{
-                enter: {
-                  transform: move({ scale: shouldReduceMotion ? 1 : 0.94 }),
-                },
-                rest: { transform: REST },
-                leave: {
-                  transform: [
-                    REST,
-                    move({ scale: shouldReduceMotion ? 1 : 0.96 }),
-                  ],
-                },
-              }}
               initial="enter"
-              animate="rest"
+              animate={isCenterShown ? "rest" : "leave"}
               exit="leave"
-              transition={centerStateTransition}
             >
-              <span ref={jellySwellRef} className="absolute inset-0">
-                <span ref={jellyPressRef} className="absolute inset-0">
-                  <span ref={jellyWobbleRef} className="absolute inset-0">
-                    <motion.span
-                      aria-hidden="true"
-                      className="seyirlik-center-lens absolute inset-0 rounded-full"
-                      variants={CENTER_LAYER_FADE}
-                      transition={centerStateTransition}
-                    />
-                    <motion.span
-                      aria-hidden="true"
-                      className="seyirlik-center-lens-rim absolute inset-0 rounded-full"
-                      variants={CENTER_LAYER_FADE}
-                      transition={centerStateTransition}
-                    />
-                    <motion.span
-                      className="absolute inset-0 flex items-center justify-center"
-                      variants={CENTER_LAYER_FADE}
-                      transition={centerStateTransition}
-                    >
-                      {showPlayPauseWave ? (
-                        <span className="seyirlik-play-pause-wave" />
-                      ) : null}
-
-                      {isPlayPausePending ? (
-                        <LoaderCircle
-                          aria-hidden="true"
-                          className="pointer-events-none absolute h-14 w-14 animate-[spin_1.2s_linear_infinite] text-[var(--accent)] opacity-90 [filter:drop-shadow(0_0_10px_rgba(255,153,31,0.28))] sm:h-[6.5rem] sm:w-[6.5rem]"
-                          strokeWidth={1.4}
-                        />
-                      ) : null}
-
-                      <span
-                        className={`flex items-center justify-center transition-transform ease-out ${
-                          isIconScaledOut ? "scale-0" : "scale-100"
-                        }`}
-                        style={{
-                          transitionDuration: `${PLAY_PAUSE_ICON_SWAP_DURATION_MS}ms`,
-                        }}
+              <span ref={jellyInflateRef} className="absolute inset-0">
+                <span ref={jellySwellRef} className="absolute inset-0">
+                  <span ref={jellyPressRef} className="absolute inset-0">
+                    <span ref={jellyWobbleRef} className="absolute inset-0">
+                      <motion.span
+                        aria-hidden="true"
+                        className="seyirlik-center-lens absolute inset-0 rounded-full"
+                        variants={centerLayerFadeVariants}
+                      />
+                      <motion.span
+                        aria-hidden="true"
+                        className="seyirlik-center-lens-rim absolute inset-0 rounded-full"
+                        variants={centerLayerFadeVariants}
+                      />
+                      <motion.span
+                        className="absolute inset-0 flex items-center justify-center"
+                        variants={centerLayerFadeVariants}
                       >
-                        {displayedIsPlaying ? (
-                          <Pause
-                            className="h-7 w-7 [filter:drop-shadow(0_2px_4px_rgba(0,0,0,0.45))] sm:h-[42px] sm:w-[42px]"
-                            fill="currentColor"
-                            strokeWidth={2.2}
+                        {showPlayPauseWave ? (
+                          <span className="seyirlik-play-pause-wave" />
+                        ) : null}
+
+                        {isPlayPausePending ? (
+                          <LoaderCircle
+                            aria-hidden="true"
+                            className="pointer-events-none absolute h-14 w-14 animate-[spin_1.2s_linear_infinite] text-[var(--accent)] opacity-90 [filter:drop-shadow(0_0_10px_rgba(255,153,31,0.28))] sm:h-[6.5rem] sm:w-[6.5rem]"
+                            strokeWidth={1.4}
                           />
-                        ) : (
-                          <Play
-                            className="ml-0.5 h-7 w-7 [filter:drop-shadow(0_2px_4px_rgba(0,0,0,0.45))] sm:ml-1 sm:h-[44px] sm:w-[44px]"
-                            fill="currentColor"
-                            strokeWidth={2.2}
-                          />
-                        )}
-                      </span>
-                    </motion.span>
+                        ) : null}
+
+                        <span
+                          className={`flex items-center justify-center transition-transform ease-out ${
+                            isIconScaledOut ? "scale-0" : "scale-100"
+                          }`}
+                          style={{
+                            transitionDuration: `${PLAY_PAUSE_ICON_SWAP_DURATION_MS}ms`,
+                          }}
+                        >
+                          {displayedIsPlaying ? (
+                            <Pause
+                              className="h-7 w-7 [filter:drop-shadow(0_2px_4px_rgba(0,0,0,0.45))] sm:h-[42px] sm:w-[42px]"
+                              fill="currentColor"
+                              strokeWidth={2.2}
+                            />
+                          ) : (
+                            <Play
+                              className="ml-0.5 h-7 w-7 [filter:drop-shadow(0_2px_4px_rgba(0,0,0,0.45))] sm:ml-1 sm:h-[44px] sm:w-[44px]"
+                              fill="currentColor"
+                              strokeWidth={2.2}
+                            />
+                          )}
+                        </span>
+                      </motion.span>
+                    </span>
                   </span>
                 </span>
               </span>
