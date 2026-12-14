@@ -197,10 +197,14 @@ export function PlayerOverlay({
     }, PLAY_PAUSE_ICON_SWAP_DURATION_MS);
   }, [displayedIsPlaying, isIconScaledOut, isPlaying]);
 
+  // Like Apple's player, the play button belongs to the chrome: it shows
+  // exactly when the bars do (a paused film keeps them up, a tap hides them
+  // all). Only the loading ring and the party's wait show on their own, as
+  // a status rather than a control.
   const isCenterShown =
-    chrome === "sahne"
-      ? isPlayPausePending || isPlayPauseLoading
-      : visible || !isPlaying || isPlayPausePending || isPlayPauseLoading;
+    isPlayPausePending ||
+    isPlayPauseLoading ||
+    (chrome === "classic" && visible);
   const centerLayerFadeVariants = centerLayerFade(Boolean(shouldReduceMotion));
   const {
     inflateRef: jellyInflateRef,

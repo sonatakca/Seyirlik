@@ -81,4 +81,31 @@ describe("PlayerOverlay", () => {
       ).not.toBeInTheDocument();
     });
   });
+
+  it("shows the play button only with the rest of the chrome, even when paused", () => {
+    const renderOverlay = (visible: boolean) => (
+      <MemoryRouter>
+        <LanguageProvider>
+          <PlayerOverlay
+            title="Example"
+            backTo="/movies/example"
+            visible={visible}
+            isPlaying={false}
+            onTogglePlay={vi.fn()}
+          />
+        </LanguageProvider>
+      </MemoryRouter>
+    );
+    const view = render(renderOverlay(false));
+    const centerControl = view.container.querySelector(
+      ".seyirlik-player-center-toggle",
+    );
+
+    // A tap hid the bars while paused: the button goes with them.
+    expect(centerControl).toHaveClass("seyirlik-player-center-toggle--hidden");
+
+    view.rerender(renderOverlay(true));
+
+    expect(centerControl).toHaveClass("seyirlik-player-center-toggle--visible");
+  });
 });
