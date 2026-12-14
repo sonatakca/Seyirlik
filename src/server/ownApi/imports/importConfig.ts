@@ -26,6 +26,14 @@ export interface ImportConfig {
    * something the site can serve well.
    */
   readonly autoProcess: boolean;
+  /**
+   * A path on the disk an import's copy lands on, measured before copying.
+   * The Drive mount holds a copy in its local cache until it has uploaded, so
+   * this is the cache's disk, which is normally the download root's own.
+   */
+  readonly spaceRoot: string;
+  /** What no import may take that disk below, in GB. */
+  readonly reserveGB: number;
 }
 
 function fail(message: string): never {
@@ -72,8 +80,26 @@ export function parseImportConfig(
     }
   }
 
+  const spaceRoot =
+    typeof entry.spaceRoot === "string" && entry.spaceRoot.trim()
+      ? entry.spaceRoot.trim()
+      : downloadRoot.replace(/[\\/]+$/, "");
+  if (!/^([A-Za-z]:[\\/]|\\\\|\/)/.test(spaceRoot)) {
+    fail("spaceRoot must be an absolute path.");
+  }
+  const reserveGB = entry.reserveGB ?? 30;
+  if (
+    typeof reserveGB !== "number" ||
+    !Number.isFinite(reserveGB) ||
+    reserveGB < 0
+  ) {
+    fail("reserveGB must be a number of GB, zero or more.");
+  }
+
   return {
     downloadRoot: downloadRoot.replace(/[\\/]+$/, ""),
+    spaceRoot,
+    reserveGB,
     retainSource: entry.retainSource === true,
     forceCopy: entry.forceCopy === true,
     autoProcess: entry.autoProcess !== false,

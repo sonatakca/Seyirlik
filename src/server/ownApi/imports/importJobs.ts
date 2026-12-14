@@ -12,10 +12,11 @@
  * which is what makes the pair safe to re-run at any moment.
  */
 import type { JobHandler } from "../tasks/worker";
-import { PermanentJobError } from "../tasks/worker";
+import { DeferredJobError, PermanentJobError } from "../tasks/worker";
 import type { ImportRecord, ImportRepository } from "./importRepository";
 import type { ImportProcessingSweepResult } from "./importProcessing";
 import type { ImportService } from "./importService";
+import { IMPORT_SPACE_RETRY_MS, type ImportSpaceCheck } from "./importSpace";
 import {
   dispositionFor,
   planImportRetry,
@@ -55,12 +56,24 @@ export interface ImportJobExtras {
    * is on its own disk.
    */
   readonly machine?: string;
+  /**
+   * Whether a copy of this many bytes leaves the site its reserve. Asked
+   * before any byte is copied; a copy that does not fit waits, without
+   * spending an attempt.
+   */
+  readonly checkSpace?: ImportSpaceCheck;
 }
 
 export function createImportJobHandlers(
   service: ImportService,
   repository: ImportRepository,
-  { handOff, onImported, queueProcessing, machine }: ImportJobExtras = {},
+  {
+    handOff,
+    onImported,
+    queueProcessing,
+    machine,
+    checkSpace,
+  }: ImportJobExtras = {},
 ): Record<string, JobHandler> {
   const announce = async (record: ImportRecord | null) => {
     if (!record || !onImported) return;
@@ -87,6 +100,20 @@ export function createImportJobHandlers(
     await reportProgress(0, "Reading the download");
     if (record.state === "planned" || record.state === "failed") {
       await service.plan(importId);
+    }
+
+    const planned = await repository.get(importId);
+    if (
+      checkSpace &&
+      planned?.state === "staging" &&
+      planned.strategy === "copy"
+    ) {
+      // Only what is still to be copied: a resumed import has paid for the rest.
+      const bytes = (await repository.listFiles(importId))
+        .filter((file) => ["planned", "staging", "failed"].includes(file.state))
+        .reduce((sum, file) => sum + (file.sizeBytes ?? 0), 0);
+      const waiting = bytes > 0 ? await checkSpace(bytes) : null;
+      if (waiting) throw new DeferredJobError(waiting, IMPORT_SPACE_RETRY_MS);
     }
 
     await reportProgress(0.2, "Putting files beside their destinations");
