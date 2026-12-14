@@ -126,6 +126,7 @@ const SkeletonLabPage = lazy(async () => ({
   default: (await import("./pages/SkeletonLabPage")).SkeletonLabPage,
 }));
 const ClipPage = lazy(() => import("./pages/ClipPage"));
+const ClipsPage = lazy(() => import("./pages/ClipsPage"));
 const SignupPage = lazy(async () => ({
   default: (await import("./pages/SignupPage")).SignupPage,
 }));
@@ -561,6 +562,14 @@ export default function App() {
                   ))}
                 </Route>
               </Route>
+              <Route
+                path="/clips"
+                element={
+                  <Suspense fallback={<LoadingSpinner label="" />}>
+                    <ClipsPage />
+                  </Suspense>
+                }
+              />
               <Route
                 path="/my-list"
                 element={

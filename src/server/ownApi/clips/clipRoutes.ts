@@ -129,8 +129,15 @@ export type ClipDto = ReturnType<typeof toClipDto>;
  */
 export function createClipRoutes(
   service: ClipService,
-  repository: Pick<ClipRepository, "getPublic">,
+  repository: Pick<ClipRepository, "getPublic" | "listPublic">,
 ): RouteDefinition[] {
+  const lifetimeOf = (value: unknown): ClipLifetime => {
+    if (!CLIP_LIFETIMES.includes(value as ClipLifetime)) {
+      throw validationError("lifetime is invalid.");
+    }
+    return value as ClipLifetime;
+  };
+
   async function readyClip(rawId: string | undefined) {
     const clip = await repository.getPublic(requireUuid(rawId, "clipId"));
     if (!clip || clip.status !== "ready") throw clipNotFound();
@@ -209,6 +216,70 @@ export function createClipRoutes(
           toClipDto(created),
           `${OWN_API_V1_BASE_PATH}/clips/${clip.id}`,
         );
+      },
+    },
+
+    {
+      // The maker's own clips, so a lost link can be found again.
+      method: "GET",
+      path: "/clips",
+      access: "authenticated",
+      handle: async (context) => {
+        const principal = context.requirePrincipal();
+        const clips = await repository.listPublic({
+          createdBy: principal.userId,
+        });
+        context.response.setHeader("Cache-Control", "private, no-store");
+        sendData(context.response, context.requestId, clips.map(toClipDto));
+      },
+    },
+
+    {
+      // Everyone's clips, and what they hold against the storage cap.
+      method: "GET",
+      path: "/admin/clips",
+      access: "admin",
+      handle: async (context) => {
+        const [clips, storage] = await Promise.all([
+          repository.listPublic({}),
+          service.storage(),
+        ]);
+        context.response.setHeader("Cache-Control", "private, no-store");
+        sendData(context.response, context.requestId, {
+          clips: clips.map(toClipDto),
+          storage,
+        });
+      },
+    },
+
+    {
+      // Restarts a clip's link for 7 days, 30 days, or for good.
+      method: "PATCH",
+      path: "/admin/clips/:clipId",
+      access: "admin",
+      handle: async (context) => {
+        const clipId = requireUuid(context.params.clipId, "clipId");
+        const body = asObjectBody(await context.readJson(1024), ["lifetime"]);
+        const changed = await service.setLifetime(
+          clipId,
+          lifetimeOf(body.lifetime),
+        );
+        const clip = changed ? await repository.getPublic(clipId) : null;
+        if (!clip) throw clipNotFound();
+        sendData(context.response, context.requestId, toClipDto(clip));
+      },
+    },
+
+    {
+      method: "DELETE",
+      path: "/admin/clips/:clipId",
+      access: "admin",
+      handle: async (context) => {
+        const removed = await service.removeAny(
+          requireUuid(context.params.clipId, "clipId"),
+        );
+        if (!removed) throw clipNotFound();
+        sendNoContent(context.response);
       },
     },
 

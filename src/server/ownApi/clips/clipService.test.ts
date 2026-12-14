@@ -102,6 +102,30 @@ function memoryRepository(): ClipRepository & { rows: Map<string, ClipRow> } {
     async listIds() {
       return new Set(rows.keys());
     },
+    async listPublic({ createdBy }) {
+      return [...rows.values()]
+        .filter((row) => !createdBy || row.createdBy === createdBy)
+        .map((row) => ({
+          ...row,
+          sharedBy: "Viewer",
+          kind: "movie",
+          title: "Film",
+          productionYear: null,
+          seriesTitle: null,
+          seasonNumber: null,
+          episodeNumber: null,
+          watchItemId: row.itemId,
+        }));
+    },
+    async deleteAny(id) {
+      return rows.delete(id);
+    },
+    async setExpiry(id, expiresAt) {
+      const row = rows.get(id);
+      if (!row) return false;
+      row.expiresAt = expiresAt;
+      return true;
+    },
     async deleteExpired() {
       const now = Date.now();
       const ids = [...rows.values()]
@@ -386,6 +410,26 @@ describe("encoding clips", () => {
     expect(repository.rows.has(clip.id)).toBe(false);
     await clips.stop();
     expect(readdirSync(storageDir)).toEqual([]);
+  });
+
+  it("lets an administrator remove any clip, restart its link, and see the space", async () => {
+    const clips = service();
+    const made = await clips.request(request);
+    writeFileSync(clips.filesOf(made.id).video, "clip");
+    expect(await clips.setLifetime(made.id, "never")).toBe(true);
+    expect(repository.rows.get(made.id)?.expiresAt).toBeNull();
+    expect(await clips.setLifetime(made.id, "30d")).toBe(true);
+    const days =
+      (repository.rows.get(made.id)!.expiresAt!.getTime() - Date.now()) /
+      86_400_000;
+    expect(days).toBeGreaterThan(29.99);
+    expect((await clips.storage()).capBytes).toBeGreaterThan(0);
+
+    expect(await clips.removeAny(made.id)).toBe(true);
+    expect(repository.rows.has(made.id)).toBe(false);
+    expect(existsSync(clips.filesOf(made.id).video)).toBe(false);
+    expect(await clips.removeAny(made.id)).toBe(false);
+    expect(await clips.setLifetime(made.id, "7d")).toBe(false);
   });
 
   it("removes a clip whose link ran out, files and all", async () => {

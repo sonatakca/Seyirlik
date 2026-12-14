@@ -87,6 +87,43 @@ export async function deleteClip(clipId: string): Promise<void> {
   });
 }
 
+/** The signed-in person's own clips, newest first. */
+export function listOwnClips(): Promise<ClipDto[]> {
+  return ownApiClient.request<ClipDto[]>("/clips", { background: true });
+}
+
+export interface ClipStorage {
+  usedBytes: number;
+  capBytes: number;
+}
+
+/** Everyone's clips, for an administrator. */
+export function listAllClips(): Promise<{
+  clips: ClipDto[];
+  storage: ClipStorage;
+}> {
+  return ownApiClient.request("/admin/clips", { background: true });
+}
+
+/** An administrator restarts a clip's link for `lifetime`, counted from now. */
+export function setClipLifetime(
+  clipId: string,
+  lifetime: ClipLifetime,
+): Promise<ClipDto> {
+  return ownApiClient.request<ClipDto>(
+    `/admin/clips/${encodeURIComponent(clipId)}`,
+    { method: "PATCH", body: { lifetime } },
+  );
+}
+
+/** An administrator deletes anyone's clip. */
+export async function deleteAnyClip(clipId: string): Promise<void> {
+  await ownApiClient.request<void>(
+    `/admin/clips/${encodeURIComponent(clipId)}`,
+    { method: "DELETE" },
+  );
+}
+
 /** The address a clip is shared at: the site's own page, never the API's. */
 export function clipShareUrl(clipId: string): string {
   return `${window.location.origin}/clip/${encodeURIComponent(clipId)}`;

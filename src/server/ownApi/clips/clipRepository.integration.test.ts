@@ -156,6 +156,35 @@ const databaseUrl = process.env.SEYIRLIK_TEST_DATABASE_URL;
     expect((await repository.listIds()).has(lasting.id)).toBe(true);
   });
 
+  it("lists one person's clips or everyone's, newest first, without expired ones", async () => {
+    const older = await repository.create(newClip());
+    const newer = await repository.create(newClip());
+    const ran = await repository.create(
+      newClip({ expiresAt: new Date(Date.now() - 1_000) }),
+    );
+    await pool.query(
+      `UPDATE clips SET created_at = now() - interval '1 hour' WHERE id = $1`,
+      [older.id],
+    );
+    const mine = (await repository.listPublic({ createdBy: maker })).map(
+      (clip) => clip.id,
+    );
+    expect(mine.indexOf(newer.id)).toBeLessThan(mine.indexOf(older.id));
+    expect(mine).not.toContain(ran.id);
+    expect(await repository.listPublic({ createdBy: randomUUID() })).toEqual(
+      [],
+    );
+    const all = await repository.listPublic({});
+    expect(all.map((clip) => clip.id)).toEqual(expect.arrayContaining(mine));
+    expect(all[0]?.sharedBy).toBeTruthy();
+
+    expect(await repository.setExpiry(ran.id, null)).toBe(true);
+    expect((await repository.getPublic(ran.id))?.expiresAt).toBeNull();
+    expect(await repository.deleteAny(ran.id)).toBe(true);
+    expect(await repository.deleteAny(ran.id)).toBe(false);
+    expect(await repository.setExpiry(ran.id, null)).toBe(false);
+  });
+
   it("keeps a finished clip when its file leaves the catalogue", async () => {
     const clip = await repository.create(newClip());
     await pool.query(`DELETE FROM media_files WHERE id = $1`, [file]);

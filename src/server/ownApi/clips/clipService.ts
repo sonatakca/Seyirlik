@@ -64,7 +64,8 @@ const QUEUE_POLL_MS = 60_000;
 
 /** Defaults: the site's disk reserve, and what clips may hold in all. */
 export const DEFAULT_CLIP_RESERVE_BYTES = 30 * 1024 ** 3;
-export const DEFAULT_CLIP_STORAGE_CAP_BYTES = 10 * 1024 ** 3;
+// Decimal gigabytes, as every size on the site is shown.
+export const DEFAULT_CLIP_STORAGE_CAP_BYTES = 10 * 1_000_000_000;
 
 export interface ClipRequest {
   userId: string;
@@ -88,6 +89,12 @@ export interface ClipService {
   request(input: ClipRequest): Promise<ClipRow>;
   /** Deletes a clip its maker no longer wants shared; false when not theirs. */
   remove(clipId: string, userId: string): Promise<boolean>;
+  /** An administrator's delete: any clip, whoever made it. */
+  removeAny(clipId: string): Promise<boolean>;
+  /** Restarts a clip's link for `lifetime` from now; false when there is no clip. */
+  setLifetime(clipId: string, lifetime: ClipLifetime): Promise<boolean>;
+  /** What finished clips hold, against the cap new clips are refused at. */
+  storage(): Promise<{ usedBytes: number; capBytes: number }>;
   filesOf(clipId: string): ClipFiles;
   /** Starts encoding queued clips. Only the process that serves playback should. */
   start(): Promise<void>;
@@ -552,6 +559,25 @@ export function createClipService({
       if (current?.id === clipId) current.abort.abort();
       await removeFiles(clipId);
       return true;
+    },
+
+    async removeAny(clipId) {
+      const removed = await repository.deleteAny(clipId);
+      if (!removed) return false;
+      if (current?.id === clipId) current.abort.abort();
+      await removeFiles(clipId);
+      return true;
+    },
+
+    async setLifetime(clipId, lifetime) {
+      return repository.setExpiry(clipId, clipExpiry(lifetime));
+    },
+
+    async storage() {
+      return {
+        usedBytes: await repository.totalStoredBytes(),
+        capBytes: storageCapBytes,
+      };
     },
 
     async start() {

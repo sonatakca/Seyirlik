@@ -62,6 +62,15 @@ export interface ClipRepository {
   get(id: string): Promise<ClipRow | null>;
   /** Null for a clip that does not exist or whose link has run out. */
   getPublic(id: string): Promise<PublicClipRow | null>;
+  /**
+   * Clips whose link still works, newest first: one person's, or with no
+   * `createdBy` everyone's.
+   */
+  listPublic(filter: { createdBy?: string }): Promise<PublicClipRow[]>;
+  /** Deletes any clip, whoever made it; true when a row was removed. */
+  deleteAny(id: string): Promise<boolean>;
+  /** Moves when a clip's link stops working; false when there is no clip. */
+  setExpiry(id: string, expiresAt: Date | null): Promise<boolean>;
   /** Clips not yet finished, oldest first: the encoder's queue. */
   listPending(): Promise<ClipRow[]>;
   /** Moves a queued clip to encoding; false when it was not queued. */
@@ -125,6 +134,53 @@ const SHARED_TITLE = `COALESCE(
        THEN NULLIF(btrim(item.localized_titles ->> '${SHARE_LANGUAGE}'), '') END,
   item.title)`;
 
+/** A list is a page of a library, not an export. */
+const LIST_LIMIT = 500;
+
+async function selectPublic(
+  pool: DatabasePool,
+  where: string,
+  params: unknown[],
+): Promise<PublicClipRow[]> {
+  const result = await pool.query(
+    `SELECT ${CLIP_COLUMNS},
+       creator.display_name AS shared_by,
+       item.kind,
+       ${SHARED_TITLE} AS title,
+       COALESCE(series.production_year, item.production_year) AS production_year,
+       series.title AS series_title,
+       item.parent_index_number,
+       item.index_number
+     FROM clips clip
+     JOIN native_users creator ON creator.id = clip.created_by
+     JOIN items item ON item.id = clip.item_id
+     LEFT JOIN items series ON series.id = item.series_id
+     WHERE ${where}
+       AND (clip.expires_at IS NULL OR clip.expires_at > now())
+     ORDER BY clip.created_at DESC
+     LIMIT ${LIST_LIMIT}`,
+    params,
+  );
+  return (result.rows as RawClip[]).map((row) => {
+    const isEpisode = row.kind === "episode";
+    return {
+      ...toClip(row),
+      sharedBy: row.shared_by as string,
+      kind: row.kind as string,
+      title: row.title as string,
+      productionYear: (row.production_year as number | null) ?? null,
+      seriesTitle: (row.series_title as string | null) ?? null,
+      seasonNumber: isEpisode
+        ? ((row.parent_index_number as number | null) ?? null)
+        : null,
+      episodeNumber: isEpisode
+        ? ((row.index_number as number | null) ?? null)
+        : null,
+      watchItemId: row.item_id as string,
+    };
+  });
+}
+
 export function createClipRepository(pool: DatabasePool): ClipRepository {
   return {
     async create(clip) {
@@ -160,41 +216,27 @@ export function createClipRepository(pool: DatabasePool): ClipRepository {
     },
 
     async getPublic(id) {
+      const [clip] = await selectPublic(pool, "clip.id = $1", [id]);
+      return clip ?? null;
+    },
+
+    async listPublic({ createdBy }) {
+      return createdBy
+        ? selectPublic(pool, "clip.created_by = $1", [createdBy])
+        : selectPublic(pool, "TRUE", []);
+    },
+
+    async deleteAny(id) {
+      const result = await pool.query(`DELETE FROM clips WHERE id = $1`, [id]);
+      return (result.rowCount ?? 0) > 0;
+    },
+
+    async setExpiry(id, expiresAt) {
       const result = await pool.query(
-        `SELECT ${CLIP_COLUMNS},
-           creator.display_name AS shared_by,
-           item.kind,
-           ${SHARED_TITLE} AS title,
-           COALESCE(series.production_year, item.production_year) AS production_year,
-           series.title AS series_title,
-           item.parent_index_number,
-           item.index_number
-         FROM clips clip
-         JOIN native_users creator ON creator.id = clip.created_by
-         JOIN items item ON item.id = clip.item_id
-         LEFT JOIN items series ON series.id = item.series_id
-         WHERE clip.id = $1
-           AND (clip.expires_at IS NULL OR clip.expires_at > now())`,
-        [id],
+        `UPDATE clips SET expires_at = $2 WHERE id = $1`,
+        [id, expiresAt],
       );
-      const row = result.rows[0] as RawClip | undefined;
-      if (!row) return null;
-      const isEpisode = row.kind === "episode";
-      return {
-        ...toClip(row),
-        sharedBy: row.shared_by as string,
-        kind: row.kind as string,
-        title: row.title as string,
-        productionYear: (row.production_year as number | null) ?? null,
-        seriesTitle: (row.series_title as string | null) ?? null,
-        seasonNumber: isEpisode
-          ? ((row.parent_index_number as number | null) ?? null)
-          : null,
-        episodeNumber: isEpisode
-          ? ((row.index_number as number | null) ?? null)
-          : null,
-        watchItemId: row.item_id as string,
-      };
+      return (result.rowCount ?? 0) > 0;
     },
 
     async listPending() {

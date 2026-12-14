@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine,
+  Clapperboard,
   Dices,
   LogOut,
   Palette,
@@ -198,6 +199,10 @@ export function AccountMenu({
                 {t("downloads.title")}
               </Link>
             ) : null}
+            <Link to="/clips" role="menuitem" className={ITEM}>
+              <Clapperboard size={16} className="shrink-0" />
+              {t("clips.libraryTitle")}
+            </Link>
             {/* The game's own logo stands in for its name, where each
                 language puts it: "Play ⟨logo⟩", "⟨logo⟩ oyna". */}
             <Link to="/tapu" role="menuitem" className={ITEM}>

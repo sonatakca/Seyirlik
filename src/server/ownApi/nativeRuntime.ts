@@ -1471,7 +1471,7 @@ export async function createNativeRuntime({
     ...(ffmpegPath ? { ffmpegPath } : {}),
     ...(ffprobePath ? { ffprobePath } : {}),
     ...(Number.isFinite(clipStorageGb) && clipStorageGb > 0
-      ? { storageCapBytes: clipStorageGb * 1024 ** 3 }
+      ? { storageCapBytes: clipStorageGb * 1_000_000_000 }
       : {}),
   });
 
