@@ -2,6 +2,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
@@ -30,6 +31,14 @@ import {
   type ClipLifetime,
 } from "../../lib/clipsApi";
 import { useLanguage } from "../../i18n/LanguageContext";
+import { getItemTrickplayImageUrl } from "../../lib/mediaApi";
+import {
+  TRICKPLAY_COLUMNS,
+  TRICKPLAY_IMAGES_PER_SHEET,
+  TRICKPLAY_INTERVAL_SECONDS,
+  TRICKPLAY_ROWS,
+} from "./constants";
+import { getSpritePositionPercent } from "./mediaGeometry";
 import type { ClipMaker, ClipRange } from "./useClipMaker";
 
 const primaryButton =
@@ -76,16 +85,33 @@ function ClipRangeStrip({
   duration,
   currentTime,
   onChange,
+  itemId,
+  pictureAspect,
   t,
 }: {
   range: ClipRange;
   duration: number;
   currentTime: number;
   onChange: (range: ClipRange, moved: Grip) => void;
+  itemId: string | null;
+  pictureAspect: number;
   t: (key: TranslationKey) => string;
 }) {
   const trackRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<View>(() => viewAround(range, duration));
+  const [trackWidth, setTrackWidth] = useState(0);
+  // The handle being moved, whose picture shows above the strip.
+  const [previewGrip, setPreviewGrip] = useState<"start" | "end" | null>(null);
+
+  useEffect(() => {
+    const track = trackRef.current;
+    if (!track) return undefined;
+    const observer = new ResizeObserver(([entry]) =>
+      setTrackWidth(entry.contentRect.width),
+    );
+    observer.observe(track);
+    return () => observer.disconnect();
+  }, []);
   const dragRef = useRef<{
     grip: Grip;
     pointerX: number;
@@ -108,6 +134,7 @@ function ClipRangeStrip({
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
     dragRef.current = { grip, pointerX: event.clientX, range };
+    setPreviewGrip(grip === "end" ? "end" : "start");
   };
 
   const moveDrag = (event: ReactPointerEvent<HTMLElement>) => {
@@ -128,6 +155,7 @@ function ClipRangeStrip({
   const endDrag = (event: ReactPointerEvent<HTMLElement>) => {
     event.stopPropagation();
     dragRef.current = null;
+    setPreviewGrip(null);
   };
 
   const nudge =
@@ -142,6 +170,7 @@ function ClipRangeStrip({
       if (!delta) return;
       event.preventDefault();
       event.stopPropagation();
+      setPreviewGrip(grip);
       onChange(
         grip === "start"
           ? { start: range.start + delta, end: range.end }
@@ -155,6 +184,21 @@ function ClipRangeStrip({
   const showsPlayhead =
     currentTime >= view.start && currentTime <= view.start + view.length;
 
+  // A strip of trickplay pictures as wide as the track holds at the
+  // picture's own shape, each the moment at its middle.
+  const tileCount =
+    itemId && trackWidth > 0
+      ? Math.max(1, Math.round(trackWidth / (STRIP_HEIGHT * pictureAspect)))
+      : 0;
+  const tiles = Array.from({ length: tileCount }, (_, index) =>
+    trickplayTile(
+      itemId!,
+      view.start + ((index + 0.5) * view.length) / tileCount,
+    ),
+  );
+  const previewTile =
+    previewGrip && itemId ? trickplayTile(itemId, range[previewGrip]) : null;
+
   return (
     <div className="space-y-1.5">
       <div
@@ -164,6 +208,43 @@ function ClipRangeStrip({
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
       >
+        {tiles.length > 0 ? (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 flex overflow-hidden rounded-lg"
+          >
+            {tiles.map((tile, index) => (
+              <SpriteTile key={index} tile={tile} className="h-full flex-1" />
+            ))}
+            {/* Outside the clip is dimmed, so the chosen part reads at once. */}
+            <span
+              className="absolute inset-y-0 left-0 bg-black/60"
+              style={{ width: percent(range.start) }}
+            />
+            <span
+              className="absolute inset-y-0 right-0 bg-black/60"
+              style={{ left: percent(range.end) }}
+            />
+          </div>
+        ) : null}
+        {previewTile && previewGrip ? (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute bottom-[calc(100%+0.5rem)] z-20 w-40 -translate-x-1/2 overflow-hidden rounded-lg border border-white/15 bg-black shadow-[0_6px_20px_rgba(0,0,0,0.6)]"
+            style={{
+              left: `clamp(5rem, ${percent(range[previewGrip])}, calc(100% - 5rem))`,
+            }}
+          >
+            <SpriteTile
+              tile={previewTile}
+              className="w-full"
+              style={{ aspectRatio: String(pictureAspect) }}
+            />
+            <span className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded bg-black/70 px-1.5 text-[0.6875rem] font-bold tabular-nums text-white">
+              {formatTime(range[previewGrip])}
+            </span>
+          </div>
+        ) : null}
         {showsPlayhead ? (
           <span
             aria-hidden="true"
@@ -172,7 +253,9 @@ function ClipRangeStrip({
           />
         ) : null}
         <div
-          className="absolute inset-y-0 cursor-grab touch-none rounded-md border-2 border-[var(--accent)] bg-[var(--accent)]/20 active:cursor-grabbing"
+          className={`absolute inset-y-0 cursor-grab touch-none rounded-md border-2 border-[var(--accent)] active:cursor-grabbing ${
+            tiles.length > 0 ? "" : "bg-[var(--accent)]/20"
+          }`}
           style={{
             left: percent(range.start),
             right: `calc(100% - ${percent(range.end)})`,
@@ -202,6 +285,7 @@ function ClipRangeStrip({
             onPointerUp={endDrag}
             onPointerCancel={endDrag}
             onKeyDown={nudge(grip)}
+            onBlur={() => setPreviewGrip(null)}
           >
             <span className="h-8 w-1.5 rounded-full bg-[var(--accent)] shadow-[0_1px_4px_rgba(0,0,0,0.6)]" />
           </div>
@@ -212,6 +296,92 @@ function ClipRangeStrip({
         <span>{formatTime(view.start + view.length)}</span>
       </div>
     </div>
+  );
+}
+
+const STRIP_HEIGHT = 48;
+
+interface TrickplayTile {
+  url: string;
+  column: number;
+  row: number;
+}
+
+/** Where `seconds` sits among a title's trickplay sheets. */
+function trickplayTile(itemId: string, seconds: number): TrickplayTile {
+  const index = Math.max(0, Math.floor(seconds / TRICKPLAY_INTERVAL_SECONDS));
+  const onSheet = index % TRICKPLAY_IMAGES_PER_SHEET;
+  return {
+    url: getItemTrickplayImageUrl(
+      itemId,
+      Math.floor(index / TRICKPLAY_IMAGES_PER_SHEET),
+    ),
+    column: onSheet % TRICKPLAY_COLUMNS,
+    row: Math.floor(onSheet / TRICKPLAY_COLUMNS),
+  };
+}
+
+/**
+ * Sheets that loaded, and those that did not: a title without trickplay
+ * shows the plain strip rather than broken pictures.
+ */
+const sheetState = new Map<string, "loaded" | "failed">();
+const sheetWaiters = new Map<string, Set<() => void>>();
+
+function useSheetLoaded(url: string): boolean {
+  const [, rerender] = useState(0);
+  useEffect(() => {
+    if (sheetState.has(url)) return undefined;
+    const wake = () => rerender((n) => n + 1);
+    let waiters = sheetWaiters.get(url);
+    if (!waiters) {
+      waiters = new Set();
+      sheetWaiters.set(url, waiters);
+      const image = new Image();
+      const settle = (state: "loaded" | "failed") => {
+        sheetState.set(url, state);
+        sheetWaiters.get(url)?.forEach((notify) => notify());
+        sheetWaiters.delete(url);
+      };
+      image.onload = () => settle("loaded");
+      image.onerror = () => settle("failed");
+      image.src = url;
+    }
+    waiters.add(wake);
+    return () => {
+      sheetWaiters.get(url)?.delete(wake);
+    };
+  }, [url]);
+  return sheetState.get(url) === "loaded";
+}
+
+function SpriteTile({
+  tile,
+  className,
+  style,
+}: {
+  tile: TrickplayTile;
+  className: string;
+  style?: CSSProperties;
+}) {
+  const loaded = useSheetLoaded(tile.url);
+  return (
+    <span
+      className={`block bg-white/[0.04] ${className}`}
+      style={{
+        ...style,
+        ...(loaded
+          ? {
+              backgroundImage: `url("${tile.url}")`,
+              backgroundSize: `${TRICKPLAY_COLUMNS * 100}% ${TRICKPLAY_ROWS * 100}%`,
+              backgroundPosition: `${getSpritePositionPercent(
+                tile.column,
+                TRICKPLAY_COLUMNS,
+              )}% ${getSpritePositionPercent(tile.row, TRICKPLAY_ROWS)}%`,
+            }
+          : null),
+      }}
+    />
   );
 }
 
@@ -327,11 +497,16 @@ export function ClipMakerPanel({
   maker,
   duration,
   currentTime,
+  itemId,
+  pictureAspect,
   t,
 }: {
   maker: ClipMaker;
   duration: number;
   currentTime: number;
+  /** For the strip's trickplay pictures; null shows a plain strip. */
+  itemId: string | null;
+  pictureAspect: number;
   t: (key: TranslationKey) => string;
 }) {
   const { range, state } = maker;
@@ -348,6 +523,8 @@ export function ClipMakerPanel({
             duration={duration}
             currentTime={currentTime}
             onChange={maker.setRange}
+            itemId={itemId}
+            pictureAspect={pictureAspect}
             t={t}
           />
           <p className="flex items-baseline justify-between text-sm font-bold tabular-nums">

@@ -5774,6 +5774,8 @@ export function CustomVideoPlayer({
             maker={clipMaker}
             duration={progress.duration}
             currentTime={progress.currentTime}
+            itemId={activeSource.itemId || null}
+            pictureAspect={previewAspectRatio}
             t={t}
           />
         </div>
