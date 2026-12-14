@@ -14,6 +14,7 @@ import { useLanguage } from "../../i18n/LanguageContext";
 import { LoadingRing } from "../LoadingRing";
 import { Tooltip } from "../ui/Tooltip";
 import { useCenterToggleJelly } from "./centerToggleJelly";
+import { formatSeekAmount, seekAmountScale, useSeekLens } from "./seekLens";
 
 interface SeekFeedbackItem {
   amount: number;
@@ -52,7 +53,8 @@ interface PlayerOverlayProps {
 
 const PLAY_PAUSE_ICON_SWAP_DURATION_MS = 111;
 const SEEK_FEEDBACK_SPIN_MS = 1000;
-const SEEK_FEEDBACK_NUMBER_SWAP_MS = 600;
+const SEEK_FEEDBACK_NUMBER_IN_MS = 320;
+const SEEK_FEEDBACK_NUMBER_OUT_MS = 140;
 const SEEK_FEEDBACK_SPIN_EASE = [0.16, 1, 0.3, 1] as const;
 const SEEK_FEEDBACK_NUMBER_EASE = [0.22, 1, 0.36, 1] as const;
 const CENTER_STATE_EASE = [0.16, 1, 0.3, 1] as const;
@@ -78,6 +80,115 @@ function centerLayerFade(reduceMotion: boolean) {
       },
     },
   } as const;
+}
+
+/**
+ * A seek bubble: the play button's lens beside it, with the arrow turning a
+ * full turn per seek and the seconds inside its ring. The number keeps one
+ * shadow for all its copies, and the old total leaves quickly, so fast seeks
+ * never pile shadows on top of each other.
+ */
+function SeekFeedbackLens({
+  direction,
+  feedback,
+  reduceMotion,
+}: {
+  direction: "backward" | "forward";
+  feedback: SeekFeedbackItem;
+  reduceMotion: boolean;
+}) {
+  const { inflateRef, wobbleRef, rippleRef } = useSeekLens({
+    visible: feedback.visible,
+    pulse: feedback.pulse,
+    direction,
+    disabled: reduceMotion,
+  });
+  const layerFade = centerLayerFade(reduceMotion);
+  const turn = direction === "backward" ? -360 : 360;
+  const Arrow = direction === "backward" ? RotateCcw : RotateCw;
+  const amount = feedback.amount > 0 ? formatSeekAmount(feedback.amount) : "";
+
+  return (
+    <div
+      className={`seyirlik-seek-feedback seyirlik-seek-feedback--${direction} ${
+        feedback.visible ? "seyirlik-seek-feedback--visible" : ""
+      }`}
+      aria-hidden="true"
+    >
+      <motion.span
+        className="seyirlik-seek-feedback__bubble"
+        initial={false}
+        animate={feedback.visible ? "rest" : "leave"}
+      >
+        <span ref={inflateRef} className="absolute inset-0">
+          <span ref={wobbleRef} className="absolute inset-0">
+            <motion.span
+              className="seyirlik-center-lens absolute inset-0 rounded-full"
+              variants={layerFade}
+            />
+            <motion.span
+              className="seyirlik-center-lens-rim absolute inset-0 rounded-full"
+              variants={layerFade}
+            />
+            <motion.span
+              ref={rippleRef}
+              className="absolute inset-0 overflow-hidden rounded-full"
+              variants={layerFade}
+            />
+            <motion.span className="absolute inset-0" variants={layerFade}>
+              <motion.span
+                key={feedback.spinPulse}
+                className="seyirlik-seek-feedback__icon"
+                initial={{ transform: "rotate(0deg)" }}
+                animate={{
+                  transform:
+                    feedback.spinPulse > 0
+                      ? `rotate(${turn}deg)`
+                      : "rotate(0deg)",
+                }}
+                transition={{
+                  duration: SEEK_FEEDBACK_SPIN_MS / 1000,
+                  ease: SEEK_FEEDBACK_SPIN_EASE,
+                }}
+              >
+                <Arrow strokeWidth={1.6} />
+              </motion.span>
+              <span className="seyirlik-seek-feedback__number">
+                <AnimatePresence initial={false}>
+                  <motion.span
+                    key={amount}
+                    className="absolute inset-0 flex items-center justify-center"
+                    style={{
+                      fontSize: `calc(var(--seek-lens-size) * ${seekAmountScale(amount)})`,
+                    }}
+                    initial={{ transform: "scale(0.4)", opacity: 0 }}
+                    animate={{
+                      transform: "scale(1)",
+                      opacity: 1,
+                      transition: {
+                        duration: SEEK_FEEDBACK_NUMBER_IN_MS / 1000,
+                        ease: SEEK_FEEDBACK_NUMBER_EASE,
+                      },
+                    }}
+                    exit={{
+                      transform: "scale(0.7)",
+                      opacity: 0,
+                      transition: {
+                        duration: SEEK_FEEDBACK_NUMBER_OUT_MS / 1000,
+                        ease: "linear",
+                      },
+                    }}
+                  >
+                    {amount}
+                  </motion.span>
+                </AnimatePresence>
+              </span>
+            </motion.span>
+          </span>
+        </span>
+      </motion.span>
+    </div>
+  );
 }
 
 function isSubtitleMetadataPart(part: string): boolean {
@@ -303,99 +414,19 @@ export function PlayerOverlay({
       ) : null}
 
       {backwardFeedback ? (
-        <div
-          className={`seyirlik-seek-feedback seyirlik-seek-feedback--backward ${
-            backwardFeedback.visible ? "seyirlik-seek-feedback--visible" : ""
-          }`}
-          aria-hidden="true"
-        >
-          <div className="seyirlik-seek-feedback__bubble">
-            <span className="seyirlik-seek-feedback__icon">
-              <motion.span
-                key={backwardFeedback.spinPulse}
-                className="flex"
-                initial={{ transform: "rotate(0deg)" }}
-                animate={{
-                  transform:
-                    backwardFeedback.spinPulse > 0
-                      ? "rotate(-360deg)"
-                      : "rotate(0deg)",
-                }}
-                transition={{
-                  duration: SEEK_FEEDBACK_SPIN_MS / 1000,
-                  ease: SEEK_FEEDBACK_SPIN_EASE,
-                }}
-              >
-                <RotateCcw size={60} strokeWidth={1.5} />
-              </motion.span>
-            </span>
-            <span className="seyirlik-seek-feedback__number relative inline-flex min-h-[1em] min-w-[1.65em] items-center justify-center leading-none">
-              <AnimatePresence initial={false}>
-                <motion.span
-                  key={backwardFeedback.amount}
-                  className="absolute inset-0 flex origin-center items-center justify-center leading-none"
-                  initial={{ transform: "scale(0)" }}
-                  animate={{ transform: "scale(1)" }}
-                  exit={{ transform: ["scale(1)", "scale(0)"] }}
-                  transition={{
-                    duration: SEEK_FEEDBACK_NUMBER_SWAP_MS / 1000,
-                    ease: SEEK_FEEDBACK_NUMBER_EASE,
-                  }}
-                >
-                  {backwardFeedback.amount}
-                </motion.span>
-              </AnimatePresence>
-            </span>
-          </div>
-        </div>
+        <SeekFeedbackLens
+          direction="backward"
+          feedback={backwardFeedback}
+          reduceMotion={Boolean(shouldReduceMotion)}
+        />
       ) : null}
 
       {forwardFeedback ? (
-        <div
-          className={`seyirlik-seek-feedback seyirlik-seek-feedback--forward ${
-            forwardFeedback.visible ? "seyirlik-seek-feedback--visible" : ""
-          }`}
-          aria-hidden="true"
-        >
-          <div className="seyirlik-seek-feedback__bubble">
-            <span className="seyirlik-seek-feedback__icon">
-              <motion.span
-                key={forwardFeedback.spinPulse}
-                className="flex"
-                initial={{ transform: "rotate(0deg)" }}
-                animate={{
-                  transform:
-                    forwardFeedback.spinPulse > 0
-                      ? "rotate(360deg)"
-                      : "rotate(0deg)",
-                }}
-                transition={{
-                  duration: SEEK_FEEDBACK_SPIN_MS / 1000,
-                  ease: SEEK_FEEDBACK_SPIN_EASE,
-                }}
-              >
-                <RotateCw size={60} strokeWidth={1.5} />
-              </motion.span>
-            </span>
-            <span className="seyirlik-seek-feedback__number relative inline-flex min-h-[1em] min-w-[1.65em] items-center justify-center leading-none">
-              <AnimatePresence initial={false}>
-                <motion.span
-                  key={forwardFeedback.amount}
-                  className="absolute inset-0 flex origin-center items-center justify-center leading-none"
-                  initial={{ transform: "scale(0)" }}
-                  animate={{ transform: "scale(1)" }}
-                  exit={{ transform: ["scale(1)", "scale(0)"] }}
-                  transition={{
-                    duration: SEEK_FEEDBACK_NUMBER_SWAP_MS / 1000,
-                    ease: SEEK_FEEDBACK_NUMBER_EASE,
-                  }}
-                >
-                  {forwardFeedback.amount}
-                </motion.span>
-              </AnimatePresence>
-            </span>
-          </div>
-        </div>
+        <SeekFeedbackLens
+          direction="forward"
+          feedback={forwardFeedback}
+          reduceMotion={Boolean(shouldReduceMotion)}
+        />
       ) : null}
 
       <button
