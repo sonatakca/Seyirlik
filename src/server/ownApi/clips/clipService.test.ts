@@ -338,7 +338,7 @@ describe("encoding clips", () => {
       runner: async (ffmpeg, args, options) => {
         seen.push([...args]);
         if (options.cwd && args.join(" ").includes("subtitles=")) {
-          seen.push([readFileSync(path.join(options.cwd, "clip.srt"), "utf8")]);
+          seen.push([readFileSync(path.join(options.cwd, "clip.ass"), "utf8")]);
         }
         return writingRunner(ffmpeg, args, options);
       },
@@ -359,7 +359,8 @@ describe("encoding clips", () => {
     expect(readdirSync(storageDir).sort()).toEqual(
       [`${clip.id}.jpg`, `${clip.id}.mp4`].sort(),
     );
-    expect(seen[1]).toEqual(["1\n00:00:01,000 --> 00:00:02,000\nMerhaba"]);
+    expect(seen[1]?.[0]).toContain("Dialogue: 1,0:00:01.00,0:00:02.00");
+    expect(seen[1]?.[0]?.match(/}Merhaba/g)).toHaveLength(2);
     expect(releases.sort()).toEqual(["picture", "sound"]);
     await clips.stop();
   });

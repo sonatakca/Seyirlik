@@ -325,15 +325,15 @@ export function createClipService({
         const webVtt = await mediaInputs
           .loadSubtitleWebVtt(file, clip.subtitleStreamIndex)
           .catch(() => null);
-        const srt = webVtt
+        const ass = webVtt
           ? sliceSubtitlesForClip(
               webVtt.toString("utf8"),
               startSeconds,
               clip.endMs / 1000,
             )
           : "";
-        if (srt) {
-          await writeFile(path.join(workDir, CLIP_SUBTITLE_FILE), srt, "utf8");
+        if (ass) {
+          await writeFile(path.join(workDir, CLIP_SUBTITLE_FILE), ass, "utf8");
           burnSubtitles = true;
         }
       }

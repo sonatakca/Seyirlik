@@ -1,10 +1,6 @@
 import { spawn } from "node:child_process";
 import { constants as osConstants, setPriority } from "node:os";
-import {
-  documentCues,
-  formatCueTimestamp,
-  parseSubtitleDocument,
-} from "../subtitles/subtitleCues";
+import { documentCues, parseSubtitleDocument } from "../subtitles/subtitleCues";
 
 /** The longest clip anyone may cut, and the shortest worth a link. */
 export const MAX_CLIP_MS = 120_000;
@@ -55,9 +51,28 @@ const HDR_TO_SDR = [
  * each need their own escaping inside a filter graph, and a relative name
  * needs none.
  */
-export const CLIP_SUBTITLE_FILE = "clip.srt";
-const SUBTITLE_STYLE =
-  "FontName=Arial,Fontsize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=1.2,Shadow=0,MarginV=22";
+export const CLIP_SUBTITLE_FILE = "clip.ass";
+
+// The reference frame is 1920×802. libass scales the lettering by picture
+// height. Calibri Light is a separate family on the Windows host.
+const ASS_HEADER = `[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 802
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Calibri Light,50,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,40,40,52,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`;
+
+// ASS alpha is transparency (4D gives 70% opacity). Only the lower
+// copy gets blurred, at half the preview's 13px CSS shadow radius.
+const SHADOW = String.raw`{\pos(960,754)\bord0\blur6.5\1c&H000000&\1a&H4D&}`;
+const LETTERING = String.raw`{\pos(960,750)\bord1.75\3c&H000000&\3a&H4D&}`;
 
 export interface ClipEncodePlan {
   picturePath: string;
@@ -116,11 +131,7 @@ export function buildClipEncodeArgs(plan: ClipEncodePlan): string[] {
     SQUARE_PIXELS,
     FIT_DOWN,
     ...(plan.toneMap ? [HDR_TO_SDR] : []),
-    ...(plan.burnSubtitles
-      ? [
-          `subtitles=filename=${CLIP_SUBTITLE_FILE}:force_style='${SUBTITLE_STYLE}'`,
-        ]
-      : []),
+    ...(plan.burnSubtitles ? [`subtitles=filename=${CLIP_SUBTITLE_FILE}`] : []),
     "format=yuv420p",
   ];
 
@@ -196,9 +207,33 @@ export function buildClipPosterArgs(
   ];
 }
 
+function assTime(centiseconds: number): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  const seconds = Math.floor(centiseconds / 100);
+  return `${Math.floor(seconds / 3600)}:${two(Math.floor(seconds / 60) % 60)}:${two(seconds % 60)}.${two(centiseconds % 100)}`;
+}
+
+function assLine(line: string): string {
+  return (
+    line
+      .replace(
+        /<\/?(?:v|c|lang|ruby|rt|b|i|u|font)(?:[.\s][^>]*)?>|<\d[\d:.]*>/gi,
+        "",
+      )
+      .replaceAll("&lt;", "<")
+      .replaceAll("&gt;", ">")
+      .replaceAll("&nbsp;", "\u00a0")
+      .replaceAll("&amp;", "&")
+      // Keep literal backslashes from introducing ASS breaks or overrides.
+      .replaceAll("\\", "\\\u200b")
+      .replaceAll("{", "\\{")
+      .replaceAll("}", "\\}")
+  );
+}
+
 /**
  * The subtitles that fall inside the clip, moved to the clip's own clock, as
- * SubRip for libass. A line already on screen when the clip starts is kept
+ * layered ASS for libass. A line already on screen when the clip starts is kept
  * from the clip's first frame; one still on screen at its end is cut there.
  * Empty when nothing is said during the clip.
  */
@@ -212,19 +247,23 @@ export function sliceSubtitlesForClip(
       (cue) => cue.endSeconds > startSeconds && cue.startSeconds < endSeconds,
     )
     .sort((a, b) => a.startSeconds - b.startSeconds);
-  return cues
-    .map((cue, index) => {
-      const from = Math.max(cue.startSeconds, startSeconds) - startSeconds;
-      const to = Math.min(cue.endSeconds, endSeconds) - startSeconds;
-      // WebVTT markup libass would print literally: voice and class tags.
-      const text = cue.text
-        .map((line) =>
-          line.replace(/<\/?(?:v|c|lang|ruby|rt)(?:[.\s][^>]*)?>/g, ""),
-        )
-        .join("\n");
-      return `${index + 1}\n${formatCueTimestamp(from, "srt")} --> ${formatCueTimestamp(to, "srt")}\n${text}`;
-    })
-    .join("\n\n");
+  const events: string[] = [];
+  for (const cue of cues) {
+    const from = Math.round(
+      (Math.max(cue.startSeconds, startSeconds) - startSeconds) * 100,
+    );
+    const to = Math.round(
+      (Math.min(cue.endSeconds, endSeconds) - startSeconds) * 100,
+    );
+    const text = cue.text.map(assLine).join("\\N");
+    if (!text.trim() || to <= from) continue;
+    const fields = `${assTime(from)},${assTime(to)},Default,,0,0,0,,`;
+    events.push(
+      `Dialogue: 0,${fields}${SHADOW}${text}`,
+      `Dialogue: 1,${fields}${LETTERING}${text}`,
+    );
+  }
+  return events.length ? `${ASS_HEADER}\n${events.join("\n")}\n` : "";
 }
 
 /** How far through the clip FFmpeg is, from one `-progress` block. */

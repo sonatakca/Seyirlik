@@ -89,7 +89,9 @@ describe("the clip encode", () => {
     expect(hdr.indexOf("min(1920,iw)")).toBeLessThan(hdr.indexOf("tonemap"));
     expect(hdr.indexOf("tonemap")).toBeLessThan(hdr.indexOf("subtitles="));
     // A relative name: no Windows path ever needs filter escaping.
-    expect(hdr).toContain(`subtitles=filename=${CLIP_SUBTITLE_FILE}:`);
+    expect(CLIP_SUBTITLE_FILE).toBe("clip.ass");
+    expect(hdr).toContain(`subtitles=filename=${CLIP_SUBTITLE_FILE},`);
+    expect(hdr).not.toContain("force_style");
   });
 
   it("makes an MP4 a phone can start before it has downloaded", () => {
@@ -125,22 +127,39 @@ describe("the clip's subtitles", () => {
   ].join("\n");
 
   it("keeps what is said during the clip, on the clip's clock", () => {
-    expect(sliceSubtitlesForClip(vtt, 3600, 3630)).toBe(
-      [
-        "1",
-        "00:00:00,000 --> 00:00:01,500",
-        "Already talking",
-        "",
-        "2",
-        "00:00:05,000 --> 00:00:07,000",
-        "In the middle",
-        "second line",
-        "",
-        "3",
-        "00:00:29,000 --> 00:00:30,000",
-        "Runs past the end",
-      ].join("\n"),
+    const ass = sliceSubtitlesForClip(vtt, 3600, 3630);
+    expect(ass).toContain("PlayResX: 1920\nPlayResY: 802");
+    expect(ass).toContain("Style: Default,Calibri Light,50,");
+    const events = ass
+      .split("\n")
+      .filter((line) => line.startsWith("Dialogue:"));
+    expect(events).toHaveLength(6);
+    const expected = [
+      ["0:00:00.00,0:00:01.50", "Already talking"],
+      ["0:00:05.00,0:00:07.00", "In the middle\\Nsecond line"],
+      ["0:00:29.00,0:00:30.00", "Runs past the end"],
+    ];
+    for (const [index, [timing, text]] of expected.entries()) {
+      const fields = `${timing},Default,,0,0,0,,`;
+      expect(events[index * 2]).toBe(
+        String.raw`Dialogue: 0,${fields}{\pos(960,754)\bord0\blur6.5\1c&H000000&\1a&H4D&}${text}`,
+      );
+      expect(events[index * 2 + 1]).toBe(
+        String.raw`Dialogue: 1,${fields}{\pos(960,750)\bord1.75\3c&H000000&\3a&H4D&}${text}`,
+      );
+    }
+  });
+
+  it("rounds across minutes and keeps subtitle text out of ASS commands", () => {
+    const ass = sliceSubtitlesForClip(
+      "WEBVTT\n\n00:59.999 --> 01:02.154\n<i>İyi &amp; güzel</i> {\\pos(0,0)}",
+      0,
+      63,
     );
+    expect(ass).toContain("0:01:00.00,0:01:02.15");
+    expect(ass).toContain("İyi & güzel");
+    expect(ass).not.toContain("{\\pos(0,0)}");
+    expect(ass).not.toContain("<i>");
   });
 
   it("is empty when nothing is said", () => {
