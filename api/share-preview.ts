@@ -106,6 +106,7 @@ export function renderSharePreview(
   pathname: string,
   card: SharePreviewCard | null,
   apiOrigin: string,
+  userAgent = "",
 ): string {
   const url = `${SITE_ORIGIN}${pathname}`;
   const title = card?.title || SITE_TITLE;
@@ -128,7 +129,8 @@ export function renderSharePreview(
     ["property", "og:image:width", String(image.width)],
     ["property", "og:image:height", String(image.height)],
     ["property", "og:image:alt", title],
-    ...(card?.video
+    // Give Discord the same image card as movie links, without an inline MP4.
+    ...(card?.video && !/discordbot/i.test(userAgent)
       ? ((): Array<[string, string, string]> => {
           const video = new URL(card.video.path, apiOrigin).href;
           return [
@@ -258,7 +260,8 @@ function isSharedClip(value: unknown): value is SharedClip {
     );
   };
   return (
-    typeof clip.status === "string" &&
+    clip.status === "ready" &&
+    (clip.visibility === "public" || clip.visibility === "unlisted") &&
     (clip.caption === null || typeof clip.caption === "string") &&
     typeof clip.sharedBy === "string" &&
     typeof clip.startMs === "number" &&
@@ -272,7 +275,7 @@ function isSharedClip(value: unknown): value is SharedClip {
 }
 
 /**
- * A clip's card: its first frame, its caption or the title it is from, and
+ * A clip's card: its selected thumbnail, its caption or the title it is from, and
  * who sent it. Written in Turkish, as the site's own preview is.
  */
 export function clipCard(clip: SharedClip): SharePreviewCard {
@@ -286,15 +289,16 @@ export function clipCard(clip: SharedClip): SharePreviewCard {
     : year
       ? `${name} (${year})`
       : name;
+  const source = seriesName && name && name !== seriesName ? `${titleLine} · ${name}` : titleLine;
   const width = clip.video?.width ?? 1280;
   const height = clip.video?.height ?? 720;
-  // The poster is the first frame at most 1280 wide, its height to scale.
+  // The poster is a frame at most 1280 wide, its height to scale.
   const posterWidth = Math.min(1280, width);
   const posterHeight = Math.round((height * posterWidth) / width / 2) * 2;
   return {
     kind: "clip",
     title: clip.caption ?? `${titleLine} · ${clip.sharedBy}`,
-    description: `${clip.sharedBy} bir sahne paylaştı · ${titleLine} · ${formatClock(clip.startMs)}–${formatClock(clip.endMs)}`,
+    description: `${clip.sharedBy} bir sahne paylaştı · ${source} · ${formatClock(clip.startMs)}–${formatClock(clip.endMs)}`,
     image: clip.poster
       ? {
           path: clip.poster.path,
@@ -360,5 +364,9 @@ export default async function sharePreviewHandler(
       ? "public, max-age=0, s-maxage=300, stale-while-revalidate=3600"
       : "public, max-age=0, s-maxage=30",
   );
-  response.end(request.method === "HEAD" ? undefined : renderSharePreview(pathname, card, origin));
+  response.end(
+    request.method === "HEAD"
+      ? undefined
+      : renderSharePreview(pathname, card, origin, request.headers["user-agent"]),
+  );
 }

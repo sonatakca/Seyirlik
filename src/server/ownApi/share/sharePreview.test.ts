@@ -123,9 +123,10 @@ describe("the link preview's page", () => {
     expect(titleIdFromPath(`/clip/${ID}`)).toBeNull();
   });
 
-  it("previews a clip with its first frame, its video and who sent it", async () => {
+  it("previews a clip with its selected frame, its video and who sent it", async () => {
     const clip = {
       status: "ready",
+      visibility: "public",
       caption: null,
       sharedBy: "Sonat",
       startMs: 3_850_000,
@@ -152,7 +153,8 @@ describe("the link preview's page", () => {
     expect(card).toMatchObject({
       kind: "clip",
       title: "Arcane S01E07 · Sonat",
-      description: "Sonat bir sahne paylaştı · Arcane S01E07 · 1:04:10–1:04:40",
+      description:
+        "Sonat bir sahne paylaştı · Arcane S01E07 · Ruhlar · 1:04:10–1:04:40",
       image: { width: 1280, height: 536, type: "image/jpeg" },
     });
     const html = renderSharePreview(`/clip/${ID}`, card, API);
@@ -163,6 +165,44 @@ describe("the link preview's page", () => {
     expect(html).toContain(
       `<meta property="og:image" content="${API}/ownAPI/v1/share/clips/${ID}/poster.jpg" />`,
     );
+
+    const unlisted = await lookUpClipCard(
+      ID,
+      API,
+      vi.fn().mockResolvedValue(
+        Response.json({
+          data: { ...clip, visibility: "unlisted", caption: "A & B" },
+        }),
+      ),
+    );
+    const discord = renderSharePreview(
+      `/clip/${ID}`,
+      unlisted,
+      API,
+      "Mozilla/5.0 (compatible; Discordbot/2.0)",
+    );
+    expect(discord).toContain('property="og:title" content="A &amp; B"');
+    expect(discord).toContain("Arcane S01E07 · Ruhlar");
+    expect(discord).toContain(
+      `property="og:image" content="${API}/ownAPI/v1/share/clips/${ID}/poster.jpg"`,
+    );
+    expect(discord).not.toContain("og:video");
+    for (const overrides of [
+      { visibility: "private" },
+      { status: "pending" },
+      { visibility: null },
+    ]) {
+      const hidden = await lookUpClipCard(
+        ID,
+        API,
+        vi
+          .fn()
+          .mockResolvedValue(
+            Response.json({ data: { ...clip, ...overrides } }),
+          ),
+      );
+      expect(hidden).toBeNull();
+    }
 
     // A media path the server did not serve itself is never put in a preview.
     const foreign = vi.fn().mockResolvedValue(
