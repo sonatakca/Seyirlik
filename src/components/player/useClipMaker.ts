@@ -36,12 +36,14 @@ export type ClipMakerPhase =
 
 /**
  * Holds the window inside the title and to the clip limits. `moved` says which
- * edge the viewer is moving, so the other edge is the one that gives way.
+ * edge the viewer is moving. A dragged edge stops at the longest clip; only an
+ * edge set outright (`push`, from the playhead buttons) pushes the other along.
  */
 export function clampClipRange(
   range: ClipRange,
   duration: number,
   moved: "start" | "end" | "both",
+  push = false,
 ): ClipRange {
   const length = duration > 0 ? duration : Number.POSITIVE_INFINITY;
   let { start, end } = range;
@@ -57,10 +59,16 @@ export function clampClipRange(
   end = Math.max(0, Math.min(end, length));
   if (moved === "start") {
     start = Math.min(start, Math.max(0, end - MIN_CLIP_SECONDS));
-    if (end - start > MAX_CLIP_SECONDS) end = start + MAX_CLIP_SECONDS;
+    if (end - start > MAX_CLIP_SECONDS) {
+      if (push) end = start + MAX_CLIP_SECONDS;
+      else start = end - MAX_CLIP_SECONDS;
+    }
   } else {
     end = Math.max(end, Math.min(length, start + MIN_CLIP_SECONDS));
-    if (end - start > MAX_CLIP_SECONDS) start = end - MAX_CLIP_SECONDS;
+    if (end - start > MAX_CLIP_SECONDS) {
+      if (push) start = end - MAX_CLIP_SECONDS;
+      else end = start + MAX_CLIP_SECONDS;
+    }
   }
   return { start, end };
 }
@@ -147,8 +155,8 @@ export function useClipMaker({
   }, []);
 
   const setRange = useCallback(
-    (next: ClipRange, moved: "start" | "end" | "both") => {
-      setRangeState(clampClipRange(next, durationRef.current, moved));
+    (next: ClipRange, moved: "start" | "end" | "both", push = false) => {
+      setRangeState(clampClipRange(next, durationRef.current, moved, push));
     },
     [],
   );

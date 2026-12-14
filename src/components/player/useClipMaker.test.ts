@@ -8,12 +8,25 @@ describe("the clip window", () => {
     expect(initialClipRange(5, 12)).toEqual({ start: 0, end: 12 });
   });
 
-  it("lets the edge being dragged push the other one, never past two minutes", () => {
+  it("stops a dragged edge at two minutes, leaving the other where it is", () => {
     expect(clampClipRange({ start: 0, end: 200 }, 3600, "end")).toEqual({
+      start: 0,
+      end: 120,
+    });
+    expect(clampClipRange({ start: 10, end: 200 }, 3600, "start")).toEqual({
       start: 80,
       end: 200,
     });
-    expect(clampClipRange({ start: 10, end: 200 }, 3600, "start")).toEqual({
+  });
+
+  it("lets an edge set outright push the other one, never past two minutes", () => {
+    expect(clampClipRange({ start: 0, end: 200 }, 3600, "end", true)).toEqual({
+      start: 80,
+      end: 200,
+    });
+    expect(
+      clampClipRange({ start: 10, end: 200 }, 3600, "start", true),
+    ).toEqual({
       start: 10,
       end: 130,
     });

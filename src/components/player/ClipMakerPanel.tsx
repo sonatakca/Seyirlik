@@ -548,7 +548,11 @@ export function ClipMakerPanel({
               type="button"
               className={secondaryButton}
               onClick={() =>
-                maker.setRange({ start: currentTime, end: range.end }, "start")
+                maker.setRange(
+                  { start: currentTime, end: range.end },
+                  "start",
+                  true,
+                )
               }
             >
               {t("clips.startHere")}
@@ -566,7 +570,11 @@ export function ClipMakerPanel({
               type="button"
               className={secondaryButton}
               onClick={() =>
-                maker.setRange({ start: range.start, end: currentTime }, "end")
+                maker.setRange(
+                  { start: range.start, end: currentTime },
+                  "end",
+                  true,
+                )
               }
             >
               {t("clips.endHere")}
