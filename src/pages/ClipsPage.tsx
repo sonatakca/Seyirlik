@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { Check, Clapperboard, Download, Link2, Trash2 } from "lucide-react";
+import {
+  Check,
+  Clapperboard,
+  Clock,
+  Download,
+  Link2,
+  Trash2,
+} from "lucide-react";
 import { ClipVisibilityControl } from "../components/ClipVisibility";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { LoadingRing } from "../components/LoadingRing";
@@ -237,6 +244,9 @@ function ClipCard({
   const heading = clip.caption || clipTitleLine(clip);
   const facts = [
     clip.caption ? clipTitleLine(clip) : null,
+    clip.title.seriesName && clip.title.name !== clip.title.seriesName
+      ? clip.title.name
+      : null,
     `${formatTime(clip.startMs / 1000)}–${formatTime(clip.endMs / 1000)}`,
     t("clips.seconds").replace(
       "{count}",
@@ -272,19 +282,20 @@ function ClipCard({
         ) : null}
       </Link>
       <div className="flex flex-1 flex-col gap-1 p-4">
-        <p className="truncate text-base font-black">{heading}</p>
-        <p className="truncate text-sm font-semibold text-white/55">
+        <p className="break-words text-base font-black">{heading}</p>
+        <p className="break-words text-sm font-semibold text-white/55">
           {facts.join(" · ")}
         </p>
         <p className="text-xs font-semibold text-white/40">
-          {all
-            ? `${t("clips.libraryBy").replace("{name}", clip.sharedBy)}${
-                clip.video?.sizeBytes
-                  ? ` · ${formatBytes(clip.video.sizeBytes)}`
-                  : ""
-              } · `
-            : ""}
-          {clipExpiryLine(clip, language, t)}
+          {[
+            all && clip.sharedBy,
+            all && clip.video?.sizeBytes
+              ? formatBytes(clip.video.sizeBytes)
+              : null,
+            !asAdmin && clipExpiryLine(clip, language, t),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </p>
         <ClipVisibilityControl
           clip={clip}
@@ -292,19 +303,25 @@ function ClipCard({
           disabled={busy}
         />
         {asAdmin ? (
-          <label className="mt-2 flex items-center justify-between gap-3 text-xs font-semibold text-white/55">
-            {t("clips.lifetimeFromNow")}
+          <label className="flex min-h-9 items-center justify-between gap-2 text-white/80">
+            <Clock size={15} aria-hidden="true" />
+            <span className="sr-only">{t("clips.lifetime")}</span>
             <select
               disabled={busy}
-              value=""
+              value={clip.expiresAt ? "current" : "never"}
               onChange={(event) =>
                 void changeLifetime(event.target.value as ClipLifetime)
               }
-              className="h-8 rounded-full border border-white/[0.12] hover:border-white/25 transition-colors bg-white/[0.06] px-3 text-[0.8125rem] font-bold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              className="h-9 rounded-full border border-white/[0.12] bg-zinc-900 px-3 text-xs font-bold text-white transition-colors hover:border-white/25 focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-50"
             >
-              <option value="" disabled>
-                {t("clips.lifetimeChoose")}
-              </option>
+              {clip.expiresAt && (
+                <option value="current" disabled>
+                  {new Date(clip.expiresAt).toLocaleDateString(
+                    language === "tr" ? "tr-TR" : "en-GB",
+                    { day: "numeric", month: "short", year: "numeric" },
+                  )}
+                </option>
+              )}
               {LIFETIMES.map(([value, key]) => (
                 <option key={value} value={value}>
                   {t(key)}
