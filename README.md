@@ -731,10 +731,10 @@ artwork and the accent carry the colour.
 
 **Typefaces.**
 
-| Use | Typeface |
-| --- | --- |
-| Interface | [Archivo](https://fonts.google.com/specimen/Archivo), variable, self-hosted through `@fontsource-variable/archivo`. Titles at heading size are set condensed (`font-stretch: 78%`) so they read like a poster; anything a person operates stays at normal width. A metric-matched Arial fallback keeps text from reflowing when the web font arrives. |
-| Book reader | [Literata](https://fonts.google.com/specimen/Literata), variable, through `@fontsource-variable/literata`. |
+| Use         | Typeface                                                                                                                                                                                                                                                                                                                                              |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Interface   | [Archivo](https://fonts.google.com/specimen/Archivo), variable, self-hosted through `@fontsource-variable/archivo`. Titles at heading size are set condensed (`font-stretch: 78%`) so they read like a poster; anything a person operates stays at normal width. A metric-matched Arial fallback keeps text from reflowing when the web font arrives. |
+| Book reader | [Literata](https://fonts.google.com/specimen/Literata), variable, through `@fontsource-variable/literata`.                                                                                                                                                                                                                                            |
 
 ---
 

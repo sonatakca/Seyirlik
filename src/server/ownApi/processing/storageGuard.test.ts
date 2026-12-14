@@ -243,7 +243,11 @@ describe("an outage restored from the row after the volume came back", () => {
     expect(first.guard.health.state).toBe("unavailable");
 
     clock += 24 * 60_000;
-    const second = build({ incidents, available: () => true, now: () => clock });
+    const second = build({
+      incidents,
+      available: () => true,
+      now: () => clock,
+    });
     await second.guard.reload();
     expect(second.guard.health.state).toBe("unavailable");
     expect(second.guard.mayStartWork()).toBe(false);

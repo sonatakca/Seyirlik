@@ -1,9 +1,6 @@
 import type { TranslationKey } from "../../i18n/translations";
 import { isVisibleSubtitleLanguage } from "../../lib/subtitleLanguages";
-import type {
-  MediaStream,
-  PlaybackSourceCandidate,
-} from "../../lib/types";
+import type { MediaStream, PlaybackSourceCandidate } from "../../lib/types";
 import type { AutomaticQualityMode } from "./types";
 
 /*

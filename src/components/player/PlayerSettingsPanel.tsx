@@ -296,7 +296,6 @@ function SettingsButton({
   );
 }
 
-
 /**
  * The four top-level complete-file quality modes. Advanced opens a submenu that
  * lists every quality actually backed by a playable original or a validated

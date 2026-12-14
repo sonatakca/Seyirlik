@@ -1,5 +1,8 @@
 import { useState } from "react";
-import type { PartyNotice, PartySessionState } from "../../../features/partyWatch/partySession";
+import type {
+  PartyNotice,
+  PartySessionState,
+} from "../../../features/partyWatch/partySession";
 import type { PartyConnection } from "../../../features/partyWatch/partySession";
 import type { PartyParticipant } from "../../../features/partyWatch/partyWatchTypes";
 
@@ -63,7 +66,8 @@ export function partyDiscs(
 ): PartyDisc[] {
   const others = participants.filter((person) => person.id !== selfId);
   const ordered = [...others].sort(
-    (left, right) => (assigned.get(left.id) ?? 0) - (assigned.get(right.id) ?? 0),
+    (left, right) =>
+      (assigned.get(left.id) ?? 0) - (assigned.get(right.id) ?? 0),
   );
   const discs: PartyDisc[] = [];
   if (participants.some((person) => person.id === selfId)) {
@@ -77,7 +81,8 @@ export function partyDiscs(
     });
   }
   for (const person of ordered) {
-    const colour = DISC_COLOURS[(assigned.get(person.id) ?? 0) % DISC_COLOURS.length];
+    const colour =
+      DISC_COLOURS[(assigned.get(person.id) ?? 0) % DISC_COLOURS.length];
     discs.push({
       id: person.id,
       name: person.displayName,
@@ -108,12 +113,23 @@ export function useSahneParty(
   language: string,
 ): SahneParty {
   const snapshot = state?.snapshot ?? null;
-  const live = state && snapshot && state.connection !== "ended" ? snapshot : null;
-  const [assigned, setAssigned] = useState<ReadonlyMap<string, number>>(new Map());
-  const nextAssigned = live ? assignColours(live.participants, state!.selfId, assigned) : assigned;
+  const live =
+    state && snapshot && state.connection !== "ended" ? snapshot : null;
+  const [assigned, setAssigned] = useState<ReadonlyMap<string, number>>(
+    new Map(),
+  );
+  const nextAssigned = live
+    ? assignColours(live.participants, state!.selfId, assigned)
+    : assigned;
   if (nextAssigned !== assigned) setAssigned(nextAssigned);
   const discs = live
-    ? partyDiscs(live.participants, state!.selfId, nextAssigned, selfName, language)
+    ? partyDiscs(
+        live.participants,
+        state!.selfId,
+        nextAssigned,
+        selfName,
+        language,
+      )
     : [];
   // People who have left keep their colour for their own leaving note.
   const [known, setKnown] = useState<ReadonlyMap<string, PartyDisc>>(new Map());

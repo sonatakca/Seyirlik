@@ -1,4 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { Pause, Play } from "lucide-react";
 import { useLanguage } from "../../../i18n/LanguageContext";
 import { formatPartyTime } from "../../../features/partyWatch/partyNotices";
@@ -56,13 +62,53 @@ function JumpTrail({
     const all: Animation[] = [];
     const run = async () => {
       ends.forEach((end, index) =>
-        all.push(end.animate([{ transform: "scaleY(.3)", opacity: 0 }, { transform: "scaleY(1)", opacity: 1 }], { duration: 240, delay: index * 90, easing: SINE_OUT, fill: "both" })),
+        all.push(
+          end.animate(
+            [
+              { transform: "scaleY(.3)", opacity: 0 },
+              { transform: "scaleY(1)", opacity: 1 },
+            ],
+            {
+              duration: 240,
+              delay: index * 90,
+              easing: SINE_OUT,
+              fill: "both",
+            },
+          ),
+        ),
       );
-      if (tag) all.push(tag.animate([{ opacity: 0, transform: `translate(${xa}px, 0) translateX(-50%) translateY(6px)` }, { opacity: 1, transform: `translate(${xa}px, 0) translateX(-50%)` }], { duration: 260, delay: 360, easing: SINE_OUT, fill: "both" }));
+      if (tag)
+        all.push(
+          tag.animate(
+            [
+              {
+                opacity: 0,
+                transform: `translate(${xa}px, 0) translateX(-50%) translateY(6px)`,
+              },
+              {
+                opacity: 1,
+                transform: `translate(${xa}px, 0) translateX(-50%)`,
+              },
+            ],
+            { duration: 260, delay: 360, easing: SINE_OUT, fill: "both" },
+          ),
+        );
       const travel = Math.min(1100, Math.max(600, width * 1.4));
-      if (trail) all.push(trail.animate([{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }], { duration: travel, delay: 620, easing: SINE, fill: "both" }));
+      if (trail)
+        all.push(
+          trail.animate(
+            [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }],
+            { duration: travel, delay: 620, easing: SINE, fill: "both" },
+          ),
+        );
       if (tag) {
-        const move = tag.animate([{ transform: `translate(${xa}px, 0) translateX(-50%)` }, { transform: `translate(${xb}px, 0) translateX(-50%)` }], { duration: travel, delay: 620, easing: SINE, fill: "forwards" });
+        const move = tag.animate(
+          [
+            { transform: `translate(${xa}px, 0) translateX(-50%)` },
+            { transform: `translate(${xb}px, 0) translateX(-50%)` },
+          ],
+          { duration: travel, delay: 620, easing: SINE, fill: "forwards" },
+        );
         all.push(move);
         await move.finished;
       }
@@ -71,7 +117,11 @@ function JumpTrail({
       onLanded();
       await new Promise((resolve) => window.setTimeout(resolve, 1600));
       if (cancelled) return;
-      const out = el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 360, easing: SINE, fill: "forwards" });
+      const out = el.animate([{ opacity: 1 }, { opacity: 0 }], {
+        duration: 360,
+        easing: SINE,
+        fill: "forwards",
+      });
       all.push(out);
       await out.finished;
       if (!cancelled) onDone();
@@ -86,8 +136,17 @@ function JumpTrail({
   }, [jump.id]);
 
   return (
-    <div ref={root} className="sahne-jump" aria-hidden="true" style={{ "--c": color, "--ink-on": ink, top: bar.y } as CSSProperties}>
-      <i data-trail className="sahne-jump-trail" style={{ left, width, transformOrigin: forward ? "0 50%" : "100% 50%" }} />
+    <div
+      ref={root}
+      className="sahne-jump"
+      aria-hidden="true"
+      style={{ "--c": color, "--ink-on": ink, top: bar.y } as CSSProperties}
+    >
+      <i
+        data-trail
+        className="sahne-jump-trail"
+        style={{ left, width, transformOrigin: forward ? "0 50%" : "100% 50%" }}
+      />
       <i data-end className="sahne-jump-end" style={{ left: xa }} />
       <i data-end className="sahne-jump-end" style={{ left: xb }} />
       <span data-tag className="sahne-jump-tag">
@@ -124,13 +183,18 @@ export function SahnePartyStage({
   onShowControls: () => void;
 }) {
   const { t } = useLanguage();
-  const [badge, setBadge] = useState<{ id: number; kind: "play" | "pause"; actor: PartyDisc | null } | null>(null);
+  const [badge, setBadge] = useState<{
+    id: number;
+    kind: "play" | "pause";
+    actor: PartyDisc | null;
+  } | null>(null);
   const [jump, setJump] = useState<Jump | null>(null);
   const [handled, setHandled] = useState<number | null>(null);
   // Where playback stood a moment ago, for a jump's starting point: the
   // player may already have moved by the time the news is drawn.
   const [times, setTimes] = useState({ now: currentTime, before: currentTime });
-  if (times.now !== currentTime) setTimes({ now: currentTime, before: times.now });
+  if (times.now !== currentTime)
+    setTimes({ now: currentTime, before: times.now });
   const notice = party.notice;
   if (notice && notice.id !== handled) {
     setHandled(notice.id);
@@ -148,11 +212,16 @@ export function SahnePartyStage({
   }, [jump, onShowControls]);
   useEffect(() => {
     if (!badge) return undefined;
-    const timer = window.setTimeout(() => setBadge((current) => (current?.id === badge.id ? null : current)), 1500);
+    const timer = window.setTimeout(
+      () => setBadge((current) => (current?.id === badge.id ? null : current)),
+      1500,
+    );
     return () => window.clearTimeout(timer);
   }, [badge]);
 
-  const out = party.connection === "live" && (localState === "blocked" || localState === "paused-locally");
+  const out =
+    party.connection === "live" &&
+    (localState === "blocked" || localState === "paused-locally");
   const others = party.discs.filter((disc) => !disc.self).slice(0, 4);
   const cx = picture.x + picture.w / 2;
   const cy = picture.y + picture.h / 2;
@@ -160,9 +229,23 @@ export function SahnePartyStage({
   return (
     <>
       {badge ? (
-        <div key={badge.id} className="sahne-party-badge" style={{ left: cx, top: cy }} aria-hidden="true">
+        <div
+          key={badge.id}
+          className="sahne-party-badge"
+          style={{ left: cx, top: cy }}
+          aria-hidden="true"
+        >
           <span className="sahne-party-badge-glyph">
-            {badge.kind === "pause" ? <Pause size={44} fill="currentColor" strokeWidth={2} /> : <Play size={44} fill="currentColor" strokeWidth={2} className="ml-1" />}
+            {badge.kind === "pause" ? (
+              <Pause size={44} fill="currentColor" strokeWidth={2} />
+            ) : (
+              <Play
+                size={44}
+                fill="currentColor"
+                strokeWidth={2}
+                className="ml-1"
+              />
+            )}
           </span>
           {badge.actor ? (
             <span className="sahne-party-badge-who">
@@ -185,10 +268,21 @@ export function SahnePartyStage({
         <>
           <div
             className="sahne-party-dim"
-            style={{ left: picture.x, top: picture.y, width: picture.w, height: picture.h }}
+            style={{
+              left: picture.x,
+              top: picture.y,
+              width: picture.w,
+              height: picture.h,
+            }}
             aria-hidden="true"
           />
-          <div className="sahne-party-card" style={{ left: cx, top: cy }} role="dialog" aria-label={t("player.party.droppedTitle")} data-party-watch-root>
+          <div
+            className="sahne-party-card"
+            style={{ left: cx, top: cy }}
+            role="dialog"
+            aria-label={t("player.party.droppedTitle")}
+            data-party-watch-root
+          >
             {others.length > 0 ? (
               <span className="sahne-party-card-people">
                 {others.map((disc) => (

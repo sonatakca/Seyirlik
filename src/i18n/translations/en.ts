@@ -1350,8 +1350,7 @@ export const en = {
   "processing.subtitles.sidecar": "file beside the source",
   "processing.subtitles.forced": "Forced",
   "processing.subtitles.running": "reading the source · {elapsed}",
-  "processing.subtitles.reading":
-    "reading the source · {percent}% · {elapsed}",
+  "processing.subtitles.reading": "reading the source · {percent}% · {elapsed}",
   "processing.subtitles.readingRemaining":
     "reading the source · {percent}% · {remaining} left",
   "processing.subtitles.skipped": "skipped: could not be converted",
@@ -1971,12 +1970,15 @@ export const en = {
     'TMDB\'s names for this title have not been read yet. Run "Fetch ratings, collections and names" in Library Maintenance.',
   "tmdbArtwork.searchNameOriginal": "Original",
   "tmdbArtwork.searchNameAdded": "Added",
-  "tmdbArtwork.addSearchName": "Add a name search should find, e.g. another release title",
+  "tmdbArtwork.addSearchName":
+    "Add a name search should find, e.g. another release title",
   "tmdbArtwork.addSearchNameButton": "Add",
   "tmdbArtwork.removeSearchName": "Remove from search: {name}",
-  "tmdbArtwork.searchNameKnown": "Search already finds this title by that name.",
+  "tmdbArtwork.searchNameKnown":
+    "Search already finds this title by that name.",
   "tmdbArtwork.savingSearchNames": "Saving names...",
-  "tmdbArtwork.searchNamesSaved": "Saved. Search finds this title by the names above.",
+  "tmdbArtwork.searchNamesSaved":
+    "Saved. Search finds this title by the names above.",
   "tmdbArtwork.couldNotSaveSearchNames": "The names could not be saved.",
   "tmdbArtwork.searchNamesAddedHint":
     "Names you add stay through TMDB refreshes and are never shown as the title.",

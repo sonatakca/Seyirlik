@@ -632,7 +632,10 @@ describe("search", () => {
     const user = userEvent.setup();
     await renderPage();
     await openSeriesTab(user);
-    await user.type(screen.getByLabelText("processing.tv.searchSeries"), "Koleksiyon");
+    await user.type(
+      screen.getByLabelText("processing.tv.searchSeries"),
+      "Koleksiyon",
+    );
 
     const [only] = await screen.findAllByTestId("processing-episode");
     expect(within(only!).getByText("The Collection")).toBeInTheDocument();

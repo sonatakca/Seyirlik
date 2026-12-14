@@ -126,12 +126,12 @@ describe("filterByStatus", () => {
   });
 
   it("drops films the overview does not describe from narrowed chips", () => {
-    expect(
-      filterByStatus(films, factsOf, "complete").map((f) => f.id),
-    ).toEqual(["b"]);
-    expect(filterByStatus(films, factsOf, "queued").map((f) => f.id)).toEqual(
-      ["a"],
+    expect(filterByStatus(films, factsOf, "complete").map((f) => f.id)).toEqual(
+      ["b"],
     );
+    expect(filterByStatus(films, factsOf, "queued").map((f) => f.id)).toEqual([
+      "a",
+    ]);
   });
 });
 

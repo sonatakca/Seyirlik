@@ -473,7 +473,9 @@ export function PlayerControls({
               {canFullscreen ? (
                 <Tooltip
                   content={t(
-                    isFullscreen ? "player.exitFullscreen" : "player.fullscreen",
+                    isFullscreen
+                      ? "player.exitFullscreen"
+                      : "player.fullscreen",
                   )}
                   offset="2.5rem"
                   shortcut="F"
@@ -484,7 +486,9 @@ export function PlayerControls({
                     onClick={onToggleFullscreen}
                     className="flex h-11 w-11 items-center justify-center rounded-full text-white/85 transition-[backdrop-filter] hover:bg-white/[0.12] hover:backdrop-blur-lg hover:duration-1000 duration-[500ms] hover:text-white focus:outline-none focus:ring-2 focus:ring-[var(--accent)]"
                     aria-label={t(
-                      isFullscreen ? "player.exitFullscreen" : "player.fullscreen",
+                      isFullscreen
+                        ? "player.exitFullscreen"
+                        : "player.fullscreen",
                     )}
                     aria-pressed={isFullscreen}
                   >

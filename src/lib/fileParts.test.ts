@@ -9,8 +9,20 @@ import type { MediaItem } from "./types";
 
 // SpongeBob 1x1's file: Help Wanted, Reef Blower at 9:09, Tea at the Treedome at 12:00.
 const parts = [
-  { Id: "help", Name: "Help Wanted", IndexNumber: 1, StartSeconds: 0, EndSeconds: 549 },
-  { Id: "reef", Name: "Reef Blower", IndexNumber: 2, StartSeconds: 549, EndSeconds: 720 },
+  {
+    Id: "help",
+    Name: "Help Wanted",
+    IndexNumber: 1,
+    StartSeconds: 0,
+    EndSeconds: 549,
+  },
+  {
+    Id: "reef",
+    Name: "Reef Blower",
+    IndexNumber: 2,
+    StartSeconds: 549,
+    EndSeconds: 720,
+  },
   { Id: "tea", Name: "Tea at the Treedome", IndexNumber: 3, StartSeconds: 720 },
 ];
 

@@ -45,7 +45,12 @@ import {
 // The frames are not the same letters recoloured: each is drawn on its own,
 // so each has its own white, with exactly its own shape.
 const FRAMES = [
-  { accent: "Warm Red", src: warmRed, white: warmRedWhite, shadow: warmRedShadow },
+  {
+    accent: "Warm Red",
+    src: warmRed,
+    white: warmRedWhite,
+    shadow: warmRedShadow,
+  },
   { accent: "Amber", src: amber, white: amberWhite, shadow: amberShadow },
   { accent: "Gold", src: gold, white: goldWhite, shadow: goldShadow },
   { accent: "Olive", src: olive, white: oliveWhite, shadow: oliveShadow },
@@ -179,8 +184,7 @@ export function NavbarWordmark({
       const latest = latestRef.current;
       const loadEndedAt = loadEndedAtRef.current;
       const inTail =
-        loadEndedAt !== null &&
-        Date.now() - loadEndedAt < tailMs();
+        loadEndedAt !== null && Date.now() - loadEndedAt < tailMs();
       const settled =
         !latest.isLoading && !inTail && shownRef.current === latest.accentIndex;
 
@@ -272,7 +276,9 @@ export function NavbarWordmark({
           gone at once when the next begins. */}
       {FRAMES.map((frame, index) => {
         const isOn = isWhite && index === shownIndex;
-        const sweep = isOn ? `${HERO_MOTION.logoFadeS * 1000}ms ease-out` : "0ms";
+        const sweep = isOn
+          ? `${HERO_MOTION.logoFadeS * 1000}ms ease-out`
+          : "0ms";
         return (
           <img
             key={`${frame.accent} white`}

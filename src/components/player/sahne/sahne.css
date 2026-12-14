@@ -81,22 +81,38 @@
 .sahne-corners i:nth-child(1) {
   left: 0;
   top: 0;
-  background: radial-gradient(circle at 100% 100%, transparent calc(var(--sahne-r) - 0.6px), #050607 var(--sahne-r));
+  background: radial-gradient(
+    circle at 100% 100%,
+    transparent calc(var(--sahne-r) - 0.6px),
+    #050607 var(--sahne-r)
+  );
 }
 .sahne-corners i:nth-child(2) {
   right: 0;
   top: 0;
-  background: radial-gradient(circle at 0 100%, transparent calc(var(--sahne-r) - 0.6px), #050607 var(--sahne-r));
+  background: radial-gradient(
+    circle at 0 100%,
+    transparent calc(var(--sahne-r) - 0.6px),
+    #050607 var(--sahne-r)
+  );
 }
 .sahne-corners i:nth-child(3) {
   left: 0;
   bottom: 0;
-  background: radial-gradient(circle at 100% 0, transparent calc(var(--sahne-r) - 0.6px), #050607 var(--sahne-r));
+  background: radial-gradient(
+    circle at 100% 0,
+    transparent calc(var(--sahne-r) - 0.6px),
+    #050607 var(--sahne-r)
+  );
 }
 .sahne-corners i:nth-child(4) {
   right: 0;
   bottom: 0;
-  background: radial-gradient(circle at 0 0, transparent calc(var(--sahne-r) - 0.6px), #050607 var(--sahne-r));
+  background: radial-gradient(
+    circle at 0 0,
+    transparent calc(var(--sahne-r) - 0.6px),
+    #050607 var(--sahne-r)
+  );
 }
 
 /* Everything that stands in the room. */
@@ -295,7 +311,9 @@
   padding: 6px;
   border-radius: 16px;
   background: rgba(18, 18, 20, 0.96);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 24px 70px rgba(0, 0, 0, 0.6);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.1),
+    0 24px 70px rgba(0, 0, 0, 0.6);
   animation: sahne-drop 0.26s cubic-bezier(0.61, 1, 0.88, 1) both;
   cursor: default;
 }
@@ -400,7 +418,11 @@
   /* On a short or narrow window the details may be taller than their
      column: they fade out at its foot instead of being cut mid-line. */
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 28px), transparent);
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    #000 calc(100% - 28px),
+    transparent
+  );
   mask-image: linear-gradient(180deg, #000 calc(100% - 28px), transparent);
 }
 .sahne-info-body {
@@ -496,7 +518,11 @@
   overflow-x: auto;
   scrollbar-width: none;
   scroll-behavior: smooth;
-  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 96px), transparent);
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    #000 calc(100% - 96px),
+    transparent
+  );
   mask-image: linear-gradient(90deg, #000 calc(100% - 96px), transparent);
 }
 .sahne-strip-row::-webkit-scrollbar {
@@ -610,7 +636,9 @@
   border-radius: 9999px;
   background: var(--c);
   color: var(--ink-on, #0a0b0c);
-  box-shadow: 0 0 0 2px #050607, 0 4px 10px rgba(0, 0, 0, 0.45);
+  box-shadow:
+    0 0 0 2px #050607,
+    0 4px 10px rgba(0, 0, 0, 0.45);
   font-size: 12px;
   font-weight: 900;
   line-height: 1;
@@ -715,7 +743,9 @@
   padding: 0 16px 0 5px;
   border-radius: 9999px;
   background: rgba(12, 13, 14, 0.86);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 14px 40px rgba(0, 0, 0, 0.55);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.12),
+    0 14px 40px rgba(0, 0, 0, 0.55);
   font-size: 0.84375rem;
   font-weight: 700;
 }
@@ -845,7 +875,9 @@
   padding: 26px 30px 24px;
   border-radius: 16px;
   background: rgba(12, 13, 14, 0.9);
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12), 0 24px 70px rgba(0, 0, 0, 0.6);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.12),
+    0 24px 70px rgba(0, 0, 0, 0.6);
   text-align: center;
   translate: -50% -50%;
   pointer-events: auto;

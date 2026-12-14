@@ -127,8 +127,6 @@ integration("processing job listing", () => {
       limit: 3,
       offset: 6,
     });
-    expect([...first, ...second, ...third].map((job) => job.id)).toEqual(
-      ended,
-    );
+    expect([...first, ...second, ...third].map((job) => job.id)).toEqual(ended);
   });
 });

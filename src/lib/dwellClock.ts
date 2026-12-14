@@ -139,14 +139,11 @@ export class DwellClock {
   private animateBar(from: number): Animation | null {
     const bar = this.bar;
     if (!bar || typeof bar.animate !== "function") return null;
-    return bar.animate(
-      [this.look(from), this.look(1)],
-      {
-        duration: (1 - from) * this.durationMs,
-        easing: "linear",
-        fill: "forwards",
-      },
-    );
+    return bar.animate([this.look(from), this.look(1)], {
+      duration: (1 - from) * this.durationMs,
+      easing: "linear",
+      fill: "forwards",
+    });
   }
 
   private paint(fraction: number) {

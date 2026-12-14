@@ -34,12 +34,28 @@ describe("fitDeck", () => {
 
   it("never hides play, the time, the lobby, settings or full screen", () => {
     const fit = fitDeck({ ...base, width: 200 });
-    const all = ["ends", "volumeSlider", "native", "pip", "seek", "queue", "volume", "salonLabel", "duration"];
+    const all = [
+      "ends",
+      "volumeSlider",
+      "native",
+      "pip",
+      "seek",
+      "queue",
+      "volume",
+      "salonLabel",
+      "duration",
+    ];
     expect([...fit.hidden].sort()).toEqual(all.sort());
   });
 
   it("only hides what a deck has", () => {
-    const fit = fitDeck({ ...base, width: 520, hasQueue: false, canPip: false, canNative: false });
+    const fit = fitDeck({
+      ...base,
+      width: 520,
+      hasQueue: false,
+      canPip: false,
+      canNative: false,
+    });
     expect(fit.hidden.has("queue")).toBe(false);
     expect(fit.hidden.has("pip")).toBe(false);
   });

@@ -12,3 +12,5 @@ coverage
 *.jpeg
 *.webp
 *.m4a
+# Rewritten by hand for every release, on one line; deploy/ship.sh checks it.
+release-note.json

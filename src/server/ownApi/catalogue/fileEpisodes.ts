@@ -40,7 +40,9 @@ export interface FileEpisodeView {
 
 export interface FileEpisodeRepository {
   /** Only items that play from a file with parts appear in the map. */
-  listForItems(itemIds: readonly string[]): Promise<Map<string, FileEpisodeView>>;
+  listForItems(
+    itemIds: readonly string[],
+  ): Promise<Map<string, FileEpisodeView>>;
   /**
    * Replaces what one file holds, in playing order. An empty list returns the
    * file to holding just the item it is filed under.
@@ -133,7 +135,9 @@ export function createFileEpisodeRepository(
         list.push({
           itemId: row.item_id,
           title: row.title,
-          ...(row.index_number === null ? {} : { indexNumber: row.index_number }),
+          ...(row.index_number === null
+            ? {}
+            : { indexNumber: row.index_number }),
           ...(row.parent_index_number === null
             ? {}
             : { parentIndexNumber: row.parent_index_number }),
@@ -168,7 +172,14 @@ export function createFileEpisodeRepository(
           await client.query(
             `INSERT INTO media_file_episodes (media_file_id, item_id, ordinal, start_ms, end_ms, source)
              VALUES ($1, $2, $3, $4, $5, $6)`,
-            [mediaFileId, part.itemId, ordinal, part.startMs, part.endMs, source],
+            [
+              mediaFileId,
+              part.itemId,
+              ordinal,
+              part.startMs,
+              part.endMs,
+              source,
+            ],
           );
         }
       });

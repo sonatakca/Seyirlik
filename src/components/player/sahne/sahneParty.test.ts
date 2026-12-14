@@ -19,7 +19,11 @@ const person = (id: string, displayName: string): PartyParticipant => ({
 
 describe("party discs", () => {
   it("puts the viewer first, light, then everyone else in a colour each", () => {
-    const people = [person("b:1", "Ece"), person("me:1", "Sonat"), person("c:1", "Mert")];
+    const people = [
+      person("b:1", "Ece"),
+      person("me:1", "Sonat"),
+      person("c:1", "Mert"),
+    ];
     const assigned = assignColours(people, "me:1", new Map());
     const discs = partyDiscs(people, "me:1", assigned, "Sen", "tr");
     expect(discs.map((disc) => disc.name)).toEqual(["Sen", "Ece", "Mert"]);
@@ -29,11 +33,23 @@ describe("party discs", () => {
   });
 
   it("keeps a person's colour when someone before them leaves", () => {
-    const all = [person("me:1", "Sonat"), person("b:1", "Ece"), person("c:1", "Mert")];
+    const all = [
+      person("me:1", "Sonat"),
+      person("b:1", "Ece"),
+      person("c:1", "Mert"),
+    ];
     const assigned = assignColours(all, "me:1", new Map());
     const after = all.filter((p) => p.id !== "b:1");
-    const discs = partyDiscs(after, "me:1", assignColours(after, "me:1", assigned), "Sen", "tr");
-    expect(discs.find((disc) => disc.name === "Mert")?.color).toBe(DISC_COLOURS[1].color);
+    const discs = partyDiscs(
+      after,
+      "me:1",
+      assignColours(after, "me:1", assigned),
+      "Sen",
+      "tr",
+    );
+    expect(discs.find((disc) => disc.name === "Mert")?.color).toBe(
+      DISC_COLOURS[1].color,
+    );
   });
 
   it("returns the same map when nobody new arrived", () => {

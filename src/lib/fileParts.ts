@@ -25,9 +25,7 @@ export function partStartSeconds(item: MediaItem | null): number {
 function locatedParts(item: MediaItem | null): MediaFilePart[] | null {
   const parts = item?.FileParts;
   if (!parts || parts.length < 2) return null;
-  return parts.every((part) => part.StartSeconds !== undefined)
-    ? parts
-    : null;
+  return parts.every((part) => part.StartSeconds !== undefined) ? parts : null;
 }
 
 /** The part playing at `seconds`, or null when the file has no located parts. */

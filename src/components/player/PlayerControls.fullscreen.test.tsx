@@ -57,7 +57,9 @@ describe("full screen buttons", () => {
   it("offers only the page's full screen where there is no system player", () => {
     renderControls();
 
-    expect(screen.getByRole("button", { name: "player.fullscreen" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "player.fullscreen" }),
+    ).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "player.nativeFullscreen" }),
     ).toBeNull();

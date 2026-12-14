@@ -6,8 +6,22 @@ import type { PartyLocalState } from "../../../features/partyWatch/usePartyPlayb
 import { SahnePartyStage } from "./SahnePartyStage";
 import type { SahneParty } from "./sahneParty";
 
-const ece = { id: "e:1", name: "Ece", initial: "E", color: "#fa9b1d", ink: "#0a0b0c", self: false };
-const me = { id: "me:1", name: "Sen", initial: "S", color: "#e8ecef", ink: "#0a0b0c", self: true };
+const ece = {
+  id: "e:1",
+  name: "Ece",
+  initial: "E",
+  color: "#fa9b1d",
+  ink: "#0a0b0c",
+  self: false,
+};
+const me = {
+  id: "me:1",
+  name: "Sen",
+  initial: "S",
+  color: "#e8ecef",
+  ink: "#0a0b0c",
+  self: true,
+};
 
 function party(overrides: Partial<SahneParty> = {}): SahneParty {
   return {
@@ -21,7 +35,11 @@ function party(overrides: Partial<SahneParty> = {}): SahneParty {
   };
 }
 
-function stage(p: SahneParty, localState: PartyLocalState | null, onRejoin = vi.fn()) {
+function stage(
+  p: SahneParty,
+  localState: PartyLocalState | null,
+  onRejoin = vi.fn(),
+) {
   return render(
     <LanguageProvider>
       <SahnePartyStage

@@ -21,7 +21,9 @@ describe("sahneLayout", () => {
   it("leaves the bar above and the deck below the picture with controls", () => {
     const { controls, gutter } = sahneLayout(1440, 810, 16 / 9);
     expect(controls.y).toBeGreaterThanOrEqual(SAHNE_TOP);
-    expect(controls.y + controls.h).toBeLessThanOrEqual(810 - SAHNE_DECK + 0.01);
+    expect(controls.y + controls.h).toBeLessThanOrEqual(
+      810 - SAHNE_DECK + 0.01,
+    );
     expect(controls.x).toBeGreaterThanOrEqual(gutter);
     expect(controls.w / controls.h).toBeCloseTo(16 / 9);
   });
