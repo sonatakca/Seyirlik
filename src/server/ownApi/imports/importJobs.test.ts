@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createImportJobHandlers, IMPORT_JOB_TYPES } from "./importJobs";
 import { parseImportConfig } from "./importConfig";
-import { PermanentJobError } from "../tasks/worker";
+import { DeferredJobError, PermanentJobError } from "../tasks/worker";
 import type { JobContext } from "../tasks/worker";
 import type { JobRecord } from "../tasks/jobQueue";
 import type { ImportRepository, ImportRecord } from "./importRepository";
@@ -107,6 +107,56 @@ function harness(
 
 const handlers = (h: Harness) =>
   createImportJobHandlers(h.service, h.repository);
+
+describe("keeping the site's disk reserve", () => {
+  const GB = 1024 ** 3;
+  const sized = (
+    h: Harness,
+    files: Array<{ state: string; sizeBytes: number }>,
+  ) => {
+    h.repository.listFiles = (async () =>
+      files) as unknown as ImportRepository["listFiles"];
+  };
+
+  it("waits, without copying, when the copy would eat the reserve", async () => {
+    const h = harness([record({ state: "staging", strategy: "copy" })]);
+    sized(h, [{ state: "planned", sizeBytes: 30 * GB }]);
+    const checkSpace = vi.fn(async () => "Waiting for disk space");
+    const run = createImportJobHandlers(h.service, h.repository, {
+      checkSpace,
+    })[IMPORT_JOB_TYPES.run]!;
+    await expect(run(context({ importId: "i1" }))).rejects.toBeInstanceOf(
+      DeferredJobError,
+    );
+    expect(checkSpace).toHaveBeenCalledWith(30 * GB);
+    expect(h.service.execute).not.toHaveBeenCalled();
+  });
+
+  it("counts only the bytes still to copy", async () => {
+    const h = harness([record({ state: "staging", strategy: "copy" })]);
+    sized(h, [
+      { state: "staged", sizeBytes: 20 * GB },
+      { state: "staging", sizeBytes: 2 * GB },
+      { state: "planned", sizeBytes: 1 * GB },
+    ]);
+    const checkSpace = vi.fn(async () => null);
+    await createImportJobHandlers(h.service, h.repository, { checkSpace })[
+      IMPORT_JOB_TYPES.run
+    ]!(context({ importId: "i1" }));
+    expect(checkSpace).toHaveBeenCalledWith(3 * GB);
+    expect(h.service.execute).toHaveBeenCalled();
+  });
+
+  it("does not ask when nothing is copied", async () => {
+    const h = harness([record({ state: "staging", strategy: "hardlink" })]);
+    const checkSpace = vi.fn(async () => "Waiting for disk space");
+    await createImportJobHandlers(h.service, h.repository, { checkSpace })[
+      IMPORT_JOB_TYPES.run
+    ]!(context({ importId: "i1" }));
+    expect(checkSpace).not.toHaveBeenCalled();
+    expect(h.service.execute).toHaveBeenCalled();
+  });
+});
 
 describe("carrying one import", () => {
   it("plans, executes and tidies up", async () => {
@@ -268,6 +318,8 @@ describe("declaring where downloads are read from", () => {
       ),
     ).toEqual({
       downloadRoot: "C:\\SeyirlikDownloads\\complete\\seyirlik",
+      spaceRoot: "C:\\SeyirlikDownloads\\complete\\seyirlik",
+      reserveGB: 30,
       retainSource: true,
       forceCopy: true,
       autoProcess: true,
@@ -279,10 +331,36 @@ describe("declaring where downloads are read from", () => {
       parseImportConfig(env(JSON.stringify({ downloadRoot: "/downloads" }))),
     ).toEqual({
       downloadRoot: "/downloads",
+      spaceRoot: "/downloads",
+      reserveGB: 30,
       retainSource: false,
       forceCopy: false,
       autoProcess: true,
     });
+  });
+
+  it("measures the download disk unless told where the copy lands", () => {
+    expect(
+      parseImportConfig(
+        env(
+          JSON.stringify({
+            downloadRoot: "/d",
+            spaceRoot: "/cache",
+            reserveGB: 40,
+          }),
+        ),
+      ),
+    ).toMatchObject({ spaceRoot: "/cache", reserveGB: 40 });
+    expect(() =>
+      parseImportConfig(
+        env(JSON.stringify({ downloadRoot: "/d", reserveGB: -1 })),
+      ),
+    ).toThrow(/reserveGB/);
+    expect(() =>
+      parseImportConfig(
+        env(JSON.stringify({ downloadRoot: "/d", spaceRoot: "rel" })),
+      ),
+    ).toThrow(/spaceRoot/);
   });
 
   it("queues imports for processing unless told not to", () => {

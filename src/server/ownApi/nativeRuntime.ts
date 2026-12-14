@@ -286,6 +286,7 @@ import type {
 import type { PlaybackRefreshBoundary } from "./playback/playbackRefresh";
 import { createImportRepository } from "./imports/importRepository";
 import { createImportService } from "./imports/importService";
+import { createImportSpaceCheck } from "./imports/importSpace";
 import { ownedFolderForItem } from "./imports/importFolder";
 import { createImportOperations } from "./imports/importOperations";
 import { createNodeReadFileSystem } from "./imports/importFileSystem";
@@ -2179,6 +2180,14 @@ export async function createNativeRuntime({
       ...(importing
         ? createImportJobHandlers(importing.service, importing.repository, {
             machine: workerName,
+            ...(importConfig
+              ? {
+                  checkSpace: createImportSpaceCheck({
+                    volumePath: importConfig.spaceRoot,
+                    reserveBytes: importConfig.reserveGB * 1024 ** 3,
+                  }),
+                }
+              : {}),
             ...(handOffFinishedDownloads
               ? { handOff: handOffFinishedDownloads }
               : {}),
