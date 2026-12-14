@@ -160,11 +160,33 @@ export function formatSeekAmount(seconds: number) {
 }
 
 /**
- * The number's size as a share of the bubble, so the widest text still fits
- * inside the arrow's ring: digits are about 0.6em wide and colons 0.3em.
+ * The arrow is lucide's rotate icon drawn at this share of the bubble (see
+ * `.seyirlik-seek-feedback__icon svg`). In its 24-unit box the ring is a circle
+ * of radius 9 with a 1.6 stroke, and the arrowhead's bar runs across the
+ * inside 4 units above the centre, from 4 to 9 units out.
  */
-export function seekAmountScale(text: string) {
-  const colons = text.split(":").length - 1;
-  const digits = text.length - colons;
-  return Math.min(0.2, 0.4 / (digits * 0.6 + colons * 0.3));
+export const SEEK_ICON_SHARE = 0.62;
+/** Clear of the ring's inner edge (8.2) by a unit. */
+const RING_FIT_RADIUS = 7.2;
+/** Clear of the arrowhead bar's lower edge (3.2). */
+const BAR_FIT_HALF_HEIGHT = 2.9;
+/** Seconds keep the size they always had. */
+const LARGEST_UNITS = 7.8;
+/** Half a digit's visible height, in em (cap height is about 0.72em). */
+const DIGIT_HALF_HEIGHT_EM = 0.37;
+
+/**
+ * The number's font size in px so its whole box sits inside the arrow's ring
+ * and under the arrowhead. `widthPerEm` is the text's measured width at a
+ * 1px font, so wide Safari digits and colons are fitted as drawn rather than
+ * guessed from the character count.
+ */
+export function seekAmountFontSize(bubblePx: number, widthPerEm: number) {
+  const unit = (bubblePx * SEEK_ICON_SHARE) / 24;
+  const halfWidth = widthPerEm / 2;
+  const cornerFit =
+    RING_FIT_RADIUS /
+    Math.hypot(halfWidth, DIGIT_HALF_HEIGHT_EM);
+  const barFit = BAR_FIT_HALF_HEIGHT / DIGIT_HALF_HEIGHT_EM;
+  return unit * Math.min(LARGEST_UNITS, cornerFit, barFit);
 }

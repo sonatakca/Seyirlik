@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { move, REST } from "../../lib/compositorMotion";
 import {
@@ -14,7 +20,11 @@ import { useLanguage } from "../../i18n/LanguageContext";
 import { LoadingRing } from "../LoadingRing";
 import { Tooltip } from "../ui/Tooltip";
 import { useCenterToggleJelly } from "./centerToggleJelly";
-import { formatSeekAmount, seekAmountScale, useSeekLens } from "./seekLens";
+import {
+  formatSeekAmount,
+  seekAmountFontSize,
+  useSeekLens,
+} from "./seekLens";
 
 interface SeekFeedbackItem {
   amount: number;
@@ -80,6 +90,58 @@ function centerLayerFade(reduceMotion: boolean) {
       },
     },
   } as const;
+}
+
+/**
+ * The seek total, sized from its measured width so it always fits inside the
+ * arrow's ring: fonts differ (Safari's digits are wider), so it is fitted as
+ * drawn, again once web fonts arrive and whenever the bubble changes size.
+ */
+function SeekAmountText({ text }: { text: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+
+  useLayoutEffect(() => {
+    const element = ref.current;
+    const bubble = element?.closest<HTMLElement>(
+      ".seyirlik-seek-feedback__bubble",
+    );
+
+    if (!element || !bubble) {
+      return;
+    }
+
+    const fit = () => {
+      // Layout widths ignore the bubble's inflate and wobble transforms.
+      element.style.fontSize = "100px";
+      const widthPerEm = element.offsetWidth / 100;
+      element.style.fontSize = `${seekAmountFontSize(
+        bubble.offsetWidth,
+        widthPerEm,
+      )}px`;
+    };
+
+    fit();
+    let live = true;
+    void document.fonts?.ready.then(() => {
+      if (live) {
+        fit();
+      }
+    });
+    const resize =
+      typeof ResizeObserver === "function" ? new ResizeObserver(fit) : null;
+    resize?.observe(bubble);
+
+    return () => {
+      live = false;
+      resize?.disconnect();
+    };
+  }, [text]);
+
+  return (
+    <span ref={ref} className="inline-block">
+      {text}
+    </span>
+  );
 }
 
 /**
@@ -158,9 +220,6 @@ function SeekFeedbackLens({
                   <motion.span
                     key={amount}
                     className="absolute inset-0 flex items-center justify-center"
-                    style={{
-                      fontSize: `calc(var(--seek-lens-size) * ${seekAmountScale(amount)})`,
-                    }}
                     initial={{ transform: "scale(0.4)", opacity: 0 }}
                     animate={{
                       transform: "scale(1)",
@@ -179,7 +238,7 @@ function SeekFeedbackLens({
                       },
                     }}
                   >
-                    {amount}
+                    <SeekAmountText text={amount} />
                   </motion.span>
                 </AnimatePresence>
               </span>
