@@ -15,7 +15,7 @@ import { validationError } from "../api/validation";
 import type { CatalogueRepository } from "../catalogue/catalogueRepository";
 import type { PlaybackSessionStore } from "../playback/playbackSessionStore";
 import type { PlaybackMediaInputs } from "../playback/mediaInputs";
-import type { ClipRepository, ClipRow } from "./clipRepository";
+import type { ClipRepository, ClipRow, ClipVisibility } from "./clipRepository";
 import {
   CLIP_SUBTITLE_FILE,
   MAX_CLIP_MS,
@@ -68,7 +68,7 @@ export const DEFAULT_CLIP_RESERVE_BYTES = 30 * 1024 ** 3;
 export const DEFAULT_CLIP_STORAGE_CAP_BYTES = 10 * 1_000_000_000;
 
 export interface ClipRequest {
-  isPrivate: boolean;
+  visibility: ClipVisibility;
   userId: string;
   sessionId: string;
   startMs: number;
@@ -87,6 +87,8 @@ export interface ClipFiles {
 }
 
 export interface ClipService {
+  frameTimes(clipId: string): Promise<number[]>;
+  setPoster(clipId: string, frame: number): Promise<void>;
   request(input: ClipRequest): Promise<ClipRow>;
   /** Deletes a clip its maker no longer wants shared; false when not theirs. */
   remove(clipId: string, userId: string): Promise<boolean>;
@@ -486,8 +488,80 @@ export function createClipService({
     }
   }
 
+  // H.264 in our MP4s has one video packet per frame. Presentation order
+  // differs from decode order for B-frames. Do not assume a constant frame rate.
+  async function frameTimes(clipId: string): Promise<number[]> {
+    return new Promise((resolve, reject) => {
+      execFile(
+        ffprobePath,
+        [
+          "-v",
+          "error",
+          "-select_streams",
+          "v:0",
+          "-show_entries",
+          "packet=pts_time",
+          "-of",
+          "csv=p=0",
+          filesOf(clipId).video,
+        ],
+        { windowsHide: true, timeout: 30000 },
+        (error, stdout) => {
+          const times = stdout
+            .trim()
+            .split(/\s+/)
+            .map(Number)
+            .sort((a, b) => a - b);
+          if (
+            error ||
+            !stdout.trim() ||
+            times.some((time) => !Number.isFinite(time))
+          ) {
+            reject(new Error("Clip frames unavailable."));
+            return;
+          }
+          resolve(times);
+        },
+      );
+    });
+  }
+
+  const updatingPosters = new Set<string>();
+
   return {
     filesOf,
+    frameTimes,
+    async setPoster(clipId, frame) {
+      if (updatingPosters.has(clipId) || updatingPosters.size >= 2)
+        throw new OwnApiError(
+          "CLIP_BUSY",
+          "Thumbnail update in progress.",
+          409,
+        );
+      updatingPosters.add(clipId);
+      const files = filesOf(clipId);
+      const temp = path.join(storageDir, `.work-${randomUUID()}.jpg`);
+      try {
+        const times = await frameTimes(clipId);
+        if (!Number.isInteger(frame) || frame < 0 || frame >= times.length)
+          throw invalid("Invalid clip frame.");
+        // Accurate input seeking discards frames before the requested time.
+        // Seek between the previous and selected PTS to avoid rounding up.
+        const seek =
+          frame === 0 ? 0 : ((times[frame - 1] ?? 0) + (times[frame] ?? 0)) / 2;
+        await runner(ffmpegPath, buildClipPosterArgs(files.video, temp, seek), {
+          label: "Clip poster",
+          timeoutMs: POSTER_TIMEOUT_MS,
+        });
+        if (!(await stat(temp)).size) throw new Error("Empty clip thumbnail.");
+        await rename(temp, files.poster);
+        if (!(await repository.get(clipId)))
+          await rm(files.poster, { force: true });
+      } finally {
+        updatingPosters.delete(clipId);
+        await rm(temp, { force: true }).catch(() => undefined);
+      }
+    },
 
     async request(input) {
       const session = await sessions.get(input.sessionId);
@@ -550,7 +624,7 @@ export function createClipService({
         endMs: window.endMs,
         titleDurationMs,
         caption,
-        isPrivate: input.isPrivate,
+        visibility: input.visibility,
         audioStreamIndex: input.audioStreamIndex,
         subtitleStreamIndex: input.subtitleStreamIndex,
         expiresAt: clipExpiry(lifetime),

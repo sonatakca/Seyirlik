@@ -42,13 +42,21 @@ function viewer(role: "guest" | "viewer" | "maker" | "admin") {
       if (path === "/clips/scene" && role !== "maker")
         throw new Error("Not the maker");
       if (options?.method === "DELETE") return;
-      return clip;
+      return {
+        ...clip,
+        isMine: role === "maker",
+        canEditClip: role === "maker",
+        visibility: "public",
+      };
     });
   render(
     <LanguageProvider>
       <MemoryRouter
         initialEntries={[
-          { pathname: "/clip/scene", state: { clipScope: "all" } },
+          {
+            pathname: "/clip/scene",
+            state: { clipScope: role === "admin" ? "all" : "mine" },
+          },
         ]}
       >
         <Routes>

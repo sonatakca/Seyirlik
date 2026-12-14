@@ -107,6 +107,7 @@ function memoryRepository(): ClipRepository & { rows: Map<string, ClipRow> } {
         .filter((row) => !createdBy || row.createdBy === createdBy)
         .map((row) => ({
           ...row,
+          canEditClip: true,
           sharedBy: "Viewer",
           kind: "movie",
           title: "Film",
@@ -116,6 +117,12 @@ function memoryRepository(): ClipRepository & { rows: Map<string, ClipRow> } {
           episodeNumber: null,
           watchItemId: row.itemId,
         }));
+    },
+    async setVisibility(id, makerId, visibility) {
+      const row = rows.get(id);
+      if (!row || row.createdBy !== makerId) return false;
+      row.visibility = visibility;
+      return true;
     },
     async deleteAny(id) {
       return rows.delete(id);
@@ -220,7 +227,7 @@ function service(overrides: Partial<ClipServiceOptions> = {}) {
 }
 
 const request = {
-  isPrivate: false,
+  visibility: "public" as const,
   userId: VIEWER,
   sessionId: SESSION,
   startMs: 10_000,

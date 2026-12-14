@@ -18,6 +18,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { VisibilityPicker } from "../ClipVisibility";
 import { LoadingRing } from "../LoadingRing";
 import { formatTime } from "./PlayerControls";
 import type { TranslationKey } from "../../i18n/translations";
@@ -399,7 +400,10 @@ function ReadyClip({
   const [copied, setCopied] = useState(false);
   const { language } = useLanguage();
   const url = clipShareUrl(clip.id);
-  const canShare = typeof navigator !== "undefined" && "share" in navigator;
+  const canShare =
+    clip.visibility !== "private" &&
+    typeof navigator !== "undefined" &&
+    "share" in navigator;
 
   useEffect(() => {
     if (!copied) return undefined;
@@ -424,19 +428,25 @@ function ReadyClip({
         </span>
       </div>
       <div className="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          className={secondaryButton}
-          onClick={() => {
-            void navigator.clipboard?.writeText(url).then(
-              () => setCopied(true),
-              () => undefined,
-            );
-          }}
-        >
-          {copied ? <Check size={16} /> : <Link2 size={16} />}
-          {t(copied ? "clips.linkCopied" : "clips.copyLink")}
-        </button>
+        {clip.visibility === "private" ? (
+          <span className="self-center text-sm text-white/70">
+            {t("clips.private")}
+          </span>
+        ) : (
+          <button
+            type="button"
+            className={secondaryButton}
+            onClick={() => {
+              void navigator.clipboard?.writeText(url).then(
+                () => setCopied(true),
+                () => undefined,
+              );
+            }}
+          >
+            {copied ? <Check size={16} /> : <Link2 size={16} />}
+            {t(copied ? "clips.linkCopied" : "clips.copyLink")}
+          </button>
+        )}
         {clip.video ? (
           <a
             href={clipMediaUrl(clip.video.downloadPath)}
@@ -591,6 +601,11 @@ export function ClipMakerPanel({
             placeholder={t("clips.captionPlaceholder")}
             aria-label={t("clips.caption")}
             className="min-h-10 w-full rounded-xl border border-white/10 bg-white/[0.06] px-3 text-sm font-semibold text-white placeholder:text-white/40 focus:border-[var(--accent)] focus:outline-none"
+          />
+          <VisibilityPicker
+            value={maker.visibility}
+            onChange={maker.setVisibility}
+            disabled={state.phase === "submitting"}
           />
           {maker.canChooseLifetime ? (
             <div

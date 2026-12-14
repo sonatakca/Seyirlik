@@ -14,6 +14,7 @@ import {
   getOwnClip,
   type ClipDto,
   type ClipLifetime,
+  type ClipVisibility,
 } from "../../lib/clipsApi";
 import { isAdministrator } from "../../lib/authStorage";
 import type { TranslationKey } from "../../i18n/translations";
@@ -138,6 +139,7 @@ export function useClipMaker({
   const [caption, setCaption] = useState("");
   // A week for everyone; an administrator may choose longer.
   const [lifetime, setLifetime] = useState<ClipLifetime>("7d");
+  const [visibility, setVisibility] = useState<ClipVisibility>("unlisted");
   const [burnSubtitles, setBurnSubtitles] = useState(true);
   const [state, setState] = useState<ClipMakerPhase>({ phase: "editing" });
   const previewStopRef = useRef<(() => void) | null>(null);
@@ -180,6 +182,7 @@ export function useClipMaker({
     const at = videoRef.current?.currentTime ?? 0;
     setRangeState(initialClipRange(at, durationRef.current));
     setCaption("");
+    setVisibility("unlisted");
     setState({ phase: "editing" });
   }, [stopPreview, videoRef]);
 
@@ -216,6 +219,7 @@ export function useClipMaker({
     setState({ phase: "submitting" });
     try {
       const clip = await createClip({
+        visibility,
         sessionId: playSessionId,
         startMs: Math.round(range.start * 1000),
         endMs: Math.round(range.end * 1000),
@@ -238,6 +242,7 @@ export function useClipMaker({
     burnSubtitles,
     caption,
     lifetime,
+    visibility,
     playSessionId,
     range,
     state.phase,
@@ -304,6 +309,8 @@ export function useClipMaker({
     canBurnSubtitles: subtitleStreamIndex !== null,
     lifetime,
     setLifetime,
+    visibility,
+    setVisibility,
     canChooseLifetime: isAdministrator(),
     state,
     preview,

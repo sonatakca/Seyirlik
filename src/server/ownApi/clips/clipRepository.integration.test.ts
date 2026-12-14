@@ -24,7 +24,7 @@ const databaseUrl = process.env.SEYIRLIK_TEST_DATABASE_URL;
     overrides: Partial<Parameters<typeof repository.create>[0]> = {},
   ) => ({
     id: randomUUID(),
-    isPrivate: false,
+    visibility: "public" as const,
     createdBy: maker,
     itemId: episode,
     mediaFileId: file,
@@ -196,8 +196,8 @@ const databaseUrl = process.env.SEYIRLIK_TEST_DATABASE_URL;
       "UPDATE native_users SET is_administrator=true WHERE id=$1",
       [friend],
     );
-    const clip = await repository.create(newClip({ isPrivate: true }));
-    expect(clip.isPrivate).toBe(true);
+    const clip = await repository.create(newClip({ visibility: "private" }));
+    expect(clip.visibility).toBe("private");
     expect(await repository.getPublic(clip.id, owner)).toBeNull();
     await pool.query("INSERT INTO clip_site_owner(user_id) VALUES ($1)", [
       owner,
@@ -213,7 +213,7 @@ const databaseUrl = process.env.SEYIRLIK_TEST_DATABASE_URL;
     ).not.toContainEqual(expect.objectContaining({ id: clip.id }));
     for (const viewerId of [maker, owner]) {
       expect(await repository.getPublic(clip.id, viewerId)).toMatchObject({
-        isPrivate: true,
+        visibility: "private",
       });
       expect(await repository.listPublic({ viewerId })).toContainEqual(
         expect.objectContaining({ id: clip.id }),
@@ -230,6 +230,36 @@ const databaseUrl = process.env.SEYIRLIK_TEST_DATABASE_URL;
     expect(await repository.setExpiry(clip.id, null, friend)).toBe(false);
     expect(await repository.deleteAny(clip.id, friend)).toBe(false);
     expect(await repository.setExpiry(clip.id, null, owner)).toBe(true);
+    expect(await repository.setVisibility(clip.id, friend, "public")).toBe(
+      false,
+    );
+    expect(await repository.setVisibility(clip.id, owner, "unlisted")).toBe(
+      true,
+    );
+    expect(await repository.getPublic(clip.id)).toMatchObject({
+      visibility: "unlisted",
+      canEditClip: false,
+    });
+    expect(
+      await repository.listPublic({ viewerId: friend }),
+    ).not.toContainEqual(expect.objectContaining({ id: clip.id }));
+    expect(await repository.listPublic({ viewerId: owner })).toContainEqual(
+      expect.objectContaining({ id: clip.id, canEditClip: true }),
+    );
+    expect(
+      await repository.listPublic({ viewerId: maker, publicOnly: true }),
+    ).not.toContainEqual(expect.objectContaining({ id: clip.id }));
+    expect(await repository.setVisibility(clip.id, maker, "public")).toBe(true);
+    expect(await repository.listPublic({ viewerId: friend })).toContainEqual(
+      expect.objectContaining({ id: clip.id, canEditClip: false }),
+    );
+    expect(
+      await repository.listPublic({ viewerId: friend, publicOnly: true }),
+    ).toContainEqual(expect.objectContaining({ id: clip.id }));
+    expect(await repository.setVisibility(clip.id, maker, "private")).toBe(
+      true,
+    );
+    expect(await repository.getPublic(clip.id)).toBeNull();
     expect(await repository.deleteAny(clip.id, owner)).toBe(true);
   });
 

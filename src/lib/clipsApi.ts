@@ -5,6 +5,7 @@ export const MAX_CLIP_SECONDS = 120;
 export const MIN_CLIP_SECONDS = 1;
 export const CLIP_CAPTION_MAX = 140;
 
+export type ClipVisibility = "public" | "unlisted" | "private";
 export type ClipStatus = "queued" | "encoding" | "ready" | "failed";
 /** How long a link works; anything but a week is an administrator's choice. */
 export type ClipLifetime = "7d" | "30d" | "never";
@@ -16,6 +17,9 @@ export type ClipFailure =
 
 /** What `/clips/:id` and `/share/clips/:id` answer: one shape for both. */
 export interface ClipDto {
+  visibility: ClipVisibility;
+  isMine: boolean;
+  canEditClip: boolean;
   id: string;
   status: ClipStatus;
   progress: number;
@@ -50,6 +54,7 @@ export interface ClipDto {
 }
 
 export interface NewClipInput {
+  visibility: ClipVisibility;
   sessionId: string;
   startMs: number;
   endMs: number;
@@ -90,6 +95,20 @@ export async function deleteClip(clipId: string): Promise<void> {
 /** The signed-in person's own clips, newest first. */
 export function listOwnClips(): Promise<ClipDto[]> {
   return ownApiClient.request<ClipDto[]>("/clips", { background: true });
+}
+
+export function listPublicClips(): Promise<ClipDto[]> {
+  return ownApiClient.request("/clips?scope=public", { background: true });
+}
+
+export function setClipVisibility(
+  clipId: string,
+  visibility: ClipVisibility,
+): Promise<ClipDto> {
+  return ownApiClient.request(`/clips/${encodeURIComponent(clipId)}`, {
+    method: "PATCH",
+    body: { visibility },
+  });
 }
 
 export interface ClipStorage {
@@ -158,4 +177,17 @@ export function clipTitleLine(clip: Pick<ClipDto, "title">): string {
     return `${seriesName}${code}`;
   }
   return year ? `${name} (${year})` : name;
+}
+
+export function getClipFrames(id: string): Promise<number[]> {
+  return ownApiClient.request(`/clips/${encodeURIComponent(id)}/frames`, {
+    background: true,
+  });
+}
+
+export function saveClipPoster(id: string, frame: number): Promise<void> {
+  return ownApiClient.request(`/clips/${encodeURIComponent(id)}/poster`, {
+    method: "PUT",
+    body: { frame },
+  });
 }

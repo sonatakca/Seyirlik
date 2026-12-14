@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Check, Clapperboard, Download, Link2, Trash2 } from "lucide-react";
+import { ClipVisibilityControl } from "../components/ClipVisibility";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { LoadingRing } from "../components/LoadingRing";
 import { formatTime } from "../components/player/PlayerControls";
@@ -16,6 +17,7 @@ import {
   deleteClip,
   listAllClips,
   listOwnClips,
+  listPublicClips,
   setClipLifetime,
   type ClipDto,
   type ClipLifetime,
@@ -28,7 +30,7 @@ import { describeErrorDetail } from "../lib/userFacingError";
 type Scope = "mine" | "all";
 
 const ACTION =
-  "inline-flex h-9 items-center justify-center gap-1.5 rounded-full border border-white/12 bg-white/[0.06] px-3 text-[0.8125rem] font-bold text-white transition-colors duration-200 hover:border-white/25 hover:bg-white/[0.12] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-50";
+  "inline-flex h-9 items-center justify-center gap-1.5 rounded-full border border-white/[0.12] bg-white/[0.06] px-3 text-[0.8125rem] font-bold text-white transition-colors duration-200 hover:border-white/25 hover:bg-white/[0.12] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-50";
 
 const LIFETIMES: ReadonlyArray<[ClipLifetime, TranslationKey]> = [
   ["7d", "clips.lifetime7d"],
@@ -48,25 +50,25 @@ export default function ClipsPage() {
   const { t } = useLanguage();
   const admin = isAdministrator();
   const [params, setParams] = useSearchParams();
-  const scope: Scope = admin && params.get("scope") === "all" ? "all" : "mine";
+  const scope: Scope = params.get("scope") === "all" ? "all" : "mine";
   const [clips, setClips] = useState<ClipDto[] | null>(null);
   const [storage, setStorage] = useState<ClipStorage | null>(null);
   const [error, setError] = useState<{ reason: unknown } | null>(null);
 
   const load = useCallback(async () => {
     try {
-      if (scope === "all") {
+      if (scope === "all" && admin) {
         const result = await listAllClips();
         setClips(result.clips);
         setStorage(result.storage);
       } else {
-        setClips(await listOwnClips());
+        setClips(await (scope === "all" ? listPublicClips() : listOwnClips()));
       }
       setError(null);
     } catch (reason) {
       setError({ reason });
     }
-  }, [scope]);
+  }, [scope, admin]);
 
   useEffect(() => {
     setPageTitle(t("clips.libraryTitle"), { robots: "noindex, nofollow" });
@@ -97,59 +99,44 @@ export default function ClipsPage() {
 
   return (
     <div className="pb-16 text-white">
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-black tracking-tight sm:text-3xl">
-            {t(scope === "all" ? "clips.libraryAll" : "clips.libraryTitle")}
-          </h1>
-          <p className="mt-1.5 max-w-xl text-sm font-medium leading-6 text-white/55">
-            {t(
-              scope === "all"
-                ? "clips.libraryAllDescription"
-                : "clips.libraryDescription",
-            )}
+      <h1 className="sr-only">
+        {t(scope === "all" ? "clips.libraryAll" : "clips.libraryTitle")}
+      </h1>
+      <div className="mb-6 flex flex-wrap items-center justify-end gap-3 pt-4">
+        {scope === "all" && storage ? (
+          <p className="text-xs font-bold uppercase tracking-[0.12em] text-white/40">
+            {t("clips.libraryStorage")
+              .replace("{used}", formatBytes(storage.usedBytes))
+              .replace("{cap}", formatBytes(storage.capBytes))}
           </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          {scope === "all" && storage ? (
-            <p className="text-xs font-bold uppercase tracking-[0.12em] text-white/40">
-              {t("clips.libraryStorage")
-                .replace("{used}", formatBytes(storage.usedBytes))
-                .replace("{cap}", formatBytes(storage.capBytes))}
-            </p>
-          ) : null}
-          {admin ? (
-            <div
-              role="tablist"
-              className="flex rounded-full border border-white/10 bg-white/[0.04] p-1"
+        ) : null}
+        <div
+          role="tablist"
+          className="flex rounded-full border border-white/10 bg-white/[0.04] p-1"
+        >
+          {(["mine", "all"] as const).map((value) => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={scope === value}
+              onClick={() => {
+                if (value === scope) return;
+                setClips(null);
+                setStorage(null);
+                setParams(value === "all" ? { scope: "all" } : {}, {
+                  replace: true,
+                });
+              }}
+              className={`h-8 rounded-full px-3.5 text-[0.8125rem] font-bold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                scope === value
+                  ? "bg-white text-zinc-950"
+                  : "text-white/70 hover:text-white"
+              }`}
             >
-              {(["mine", "all"] as const).map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  role="tab"
-                  aria-selected={scope === value}
-                  onClick={() => {
-                    if (value === scope) return;
-                    setClips(null);
-                    setStorage(null);
-                    setParams(value === "all" ? { scope: "all" } : {}, {
-                      replace: true,
-                    });
-                  }}
-                  className={`h-8 rounded-full px-3.5 text-[0.8125rem] font-bold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-                    scope === value
-                      ? "bg-white text-zinc-950"
-                      : "text-white/70 hover:text-white"
-                  }`}
-                >
-                  {t(
-                    value === "all" ? "clips.libraryAll" : "clips.libraryTitle",
-                  )}
-                </button>
-              ))}
-            </div>
-          ) : null}
+              {t(value === "all" ? "clips.libraryAll" : "clips.libraryTitle")}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -182,8 +169,13 @@ export default function ClipsPage() {
             <ClipCard
               key={clip.id}
               clip={clip}
-              asAdmin={scope === "all"}
-              onChanged={replace}
+              all={scope === "all"}
+              asAdmin={admin && scope === "all"}
+              onChanged={(next) => {
+                if (scope === "all" && !admin && next.visibility !== "public")
+                  drop(next.id);
+                else replace(next);
+              }}
               onRemoved={(clipId) => {
                 drop(clipId);
                 // The storage line counts what is left.
@@ -199,11 +191,13 @@ export default function ClipsPage() {
 
 function ClipCard({
   clip,
+  all,
   asAdmin,
   onChanged,
   onRemoved,
 }: {
   clip: ClipDto;
+  all: boolean;
   asAdmin: boolean;
   onChanged: (clip: ClipDto) => void;
   onRemoved: (clipId: string) => void;
@@ -254,7 +248,7 @@ function ClipCard({
     <li className="flex flex-col overflow-hidden rounded-3xl border border-white/10 bg-white/[0.045]">
       <Link
         to={`/clip/${encodeURIComponent(clip.id)}`}
-        state={{ clipScope: asAdmin ? "all" : "mine" }}
+        state={{ clipScope: all ? "all" : "mine" }}
         className="relative block aspect-video bg-black focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
       >
         {clip.poster ? (
@@ -283,7 +277,7 @@ function ClipCard({
           {facts.join(" · ")}
         </p>
         <p className="text-xs font-semibold text-white/40">
-          {asAdmin
+          {all
             ? `${t("clips.libraryBy").replace("{name}", clip.sharedBy)}${
                 clip.video?.sizeBytes
                   ? ` · ${formatBytes(clip.video.sizeBytes)}`
@@ -292,6 +286,11 @@ function ClipCard({
             : ""}
           {clipExpiryLine(clip, language, t)}
         </p>
+        <ClipVisibilityControl
+          clip={clip}
+          onChanged={onChanged}
+          disabled={busy}
+        />
         {asAdmin ? (
           <label className="mt-2 flex items-center justify-between gap-3 text-xs font-semibold text-white/55">
             {t("clips.lifetimeFromNow")}
@@ -301,7 +300,7 @@ function ClipCard({
               onChange={(event) =>
                 void changeLifetime(event.target.value as ClipLifetime)
               }
-              className="h-8 rounded-full border border-white/12 bg-white/[0.06] px-3 text-[0.8125rem] font-bold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              className="h-8 rounded-full border border-white/[0.12] hover:border-white/25 transition-colors bg-white/[0.06] px-3 text-[0.8125rem] font-bold text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
             >
               <option value="" disabled>
                 {t("clips.lifetimeChoose")}
@@ -317,21 +316,23 @@ function ClipCard({
         <div className="mt-3 flex flex-wrap gap-2">
           {ready ? (
             <>
-              <button
-                type="button"
-                className={ACTION}
-                onClick={() => {
-                  void navigator.clipboard
-                    ?.writeText(clipShareUrl(clip.id))
-                    .then(
-                      () => setCopied(true),
-                      () => undefined,
-                    );
-                }}
-              >
-                {copied ? <Check size={15} /> : <Link2 size={15} />}
-                {t(copied ? "clips.linkCopied" : "clips.copyLink")}
-              </button>
+              {clip.visibility !== "private" && (
+                <button
+                  type="button"
+                  className={ACTION}
+                  onClick={() => {
+                    void navigator.clipboard
+                      ?.writeText(clipShareUrl(clip.id))
+                      .then(
+                        () => setCopied(true),
+                        () => undefined,
+                      );
+                  }}
+                >
+                  {copied ? <Check size={15} /> : <Link2 size={15} />}
+                  {t(copied ? "clips.linkCopied" : "clips.copyLink")}
+                </button>
+              )}
               {clip.video ? (
                 <a
                   href={clipMediaUrl(clip.video.downloadPath)}
@@ -344,15 +345,17 @@ function ClipCard({
               ) : null}
             </>
           ) : null}
-          <button
-            type="button"
-            disabled={busy}
-            aria-label={t("clips.delete")}
-            className={`${ACTION} ml-auto`}
-            onClick={() => void remove()}
-          >
-            <Trash2 size={15} />
-          </button>
+          {(asAdmin || clip.isMine) && (
+            <button
+              type="button"
+              disabled={busy}
+              aria-label={t("clips.delete")}
+              className={`${ACTION} ml-auto`}
+              onClick={() => void remove()}
+            >
+              <Trash2 size={15} />
+            </button>
+          )}
         </div>
       </div>
     </li>

@@ -181,10 +181,11 @@ export function buildClipEncodeArgs(plan: ClipEncodePlan): string[] {
   return args;
 }
 
-/** The poster: the clip's first frame, as a JPEG a link preview can show. */
+/** The poster: the selected frame (initially the first), as a JPEG a link preview can show. */
 export function buildClipPosterArgs(
   clipPath: string,
   posterPath: string,
+  seekSeconds = 0,
 ): string[] {
   return [
     "-v",
@@ -192,7 +193,9 @@ export function buildClipPosterArgs(
     "-nostdin",
     "-y",
     "-ss",
-    "0",
+    seekSeconds.toFixed(6),
+    "-seek_timestamp",
+    "1",
     "-i",
     clipPath,
     "-frames:v",

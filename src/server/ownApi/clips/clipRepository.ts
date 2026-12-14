@@ -1,10 +1,12 @@
 import type { DatabasePool } from "../database/databasePool";
 import { SHARE_LANGUAGE } from "../share/shareRepository";
 
+export type ClipVisibility = "public" | "unlisted" | "private";
+
 export type ClipStatus = "queued" | "encoding" | "ready" | "failed";
 
 export interface ClipRow {
-  isPrivate: boolean;
+  visibility: ClipVisibility;
   id: string;
   createdBy: string;
   itemId: string;
@@ -33,6 +35,7 @@ export interface ClipRow {
  * libraries or anyone else.
  */
 export interface PublicClipRow extends ClipRow {
+  canEditClip: boolean;
   sharedBy: string;
   kind: string;
   title: string;
@@ -45,7 +48,7 @@ export interface PublicClipRow extends ClipRow {
 }
 
 export interface NewClip {
-  isPrivate: boolean;
+  visibility: ClipVisibility;
   id: string;
   createdBy: string;
   itemId: string;
@@ -71,7 +74,13 @@ export interface ClipRepository {
   listPublic(filter: {
     createdBy?: string;
     viewerId?: string;
+    publicOnly?: boolean;
   }): Promise<PublicClipRow[]>;
+  setVisibility(
+    id: string,
+    viewerId: string,
+    visibility: ClipVisibility,
+  ): Promise<boolean>;
   /** Deletes a clip visible to the administrator; true when a row was removed. */
   deleteAny(id: string, viewerId: string): Promise<boolean>;
   /** Moves when a clip's link stops working; false when there is no clip. */
@@ -109,14 +118,18 @@ const CLIP_COLUMNS = `
   clip.end_ms, clip.title_duration_ms, clip.caption, clip.audio_stream_index,
   clip.subtitle_stream_index, clip.status, clip.progress, clip.failure,
   clip.width, clip.height, clip.size_bytes, clip.created_at, clip.ready_at,
-  clip.expires_at, clip.is_private`;
+  clip.expires_at, clip.is_private, clip.is_unlisted`;
 
 type RawClip = Record<string, unknown>;
 
 function toClip(row: RawClip): ClipRow {
   return {
     id: row.id as string,
-    isPrivate: row.is_private === true,
+    visibility: row.is_private
+      ? "private"
+      : row.is_unlisted
+        ? "unlisted"
+        : "public",
     createdBy: row.created_by as string,
     itemId: row.item_id as string,
     mediaFileId: (row.media_file_id as string | null) ?? null,
@@ -149,18 +162,27 @@ const LIST_LIMIT = 500;
 
 // Keep this predicate in the write itself so a concurrent change to private
 // cannot race an administrator's delete or lifetime update.
-function visibleTo(parameter: string): string {
-  return `(NOT clip.is_private OR clip.created_by = ${parameter}
+function canEditClip(parameter: string): string {
+  return `(clip.created_by = ${parameter}
     OR EXISTS (SELECT 1 FROM clip_site_owner WHERE user_id = ${parameter}))`;
+}
+
+function visibleTo(parameter: string): string {
+  return `(NOT clip.is_private OR ${canEditClip(parameter)})`;
+}
+
+function listedFor(parameter: string): string {
+  return `((NOT clip.is_private AND NOT clip.is_unlisted) OR ${canEditClip(parameter)})`;
 }
 
 async function selectPublic(
   pool: DatabasePool,
   where: string,
-  params: unknown[],
+  params: unknown[], // The first parameter is always the viewer ID, or null.
 ): Promise<PublicClipRow[]> {
   const result = await pool.query(
     `SELECT ${CLIP_COLUMNS},
+       ${canEditClip("$1")} AS can_edit_clip,
        creator.display_name AS shared_by,
        item.kind,
        ${SHARED_TITLE} AS title,
@@ -182,6 +204,7 @@ async function selectPublic(
     const isEpisode = row.kind === "episode";
     return {
       ...toClip(row),
+      canEditClip: row.can_edit_clip === true,
       sharedBy: row.shared_by as string,
       kind: row.kind as string,
       title: row.title as string,
@@ -204,8 +227,8 @@ export function createClipRepository(pool: DatabasePool): ClipRepository {
       const result = await pool.query(
         `INSERT INTO clips AS clip (id, created_by, item_id, media_file_id, start_ms,
            end_ms, title_duration_ms, caption, audio_stream_index, subtitle_stream_index,
-           expires_at, is_private)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+           expires_at, is_private, is_unlisted)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          RETURNING ${CLIP_COLUMNS}`,
         [
           clip.id,
@@ -219,7 +242,8 @@ export function createClipRepository(pool: DatabasePool): ClipRepository {
           clip.audioStreamIndex,
           clip.subtitleStreamIndex,
           clip.expiresAt,
-          clip.isPrivate,
+          clip.visibility === "private",
+          clip.visibility === "unlisted",
         ],
       );
       return toClip(result.rows[0] as RawClip);
@@ -236,16 +260,31 @@ export function createClipRepository(pool: DatabasePool): ClipRepository {
     async getPublic(id, viewerId) {
       const [clip] = await selectPublic(
         pool,
-        `clip.id = $1 AND ${visibleTo("$2")}`,
-        [id, viewerId ?? null],
+        `clip.id = $2 AND ${visibleTo("$1")}`,
+        [viewerId ?? null, id],
       );
       return clip ?? null;
     },
 
-    async listPublic({ createdBy, viewerId }) {
+    async listPublic({ createdBy, viewerId, publicOnly }) {
+      if (publicOnly)
+        return selectPublic(
+          pool,
+          "NOT clip.is_private AND NOT clip.is_unlisted AND clip.status = 'ready'",
+          [viewerId ?? null],
+        );
       return createdBy
         ? selectPublic(pool, "clip.created_by = $1", [createdBy])
-        : selectPublic(pool, visibleTo("$1"), [viewerId ?? null]);
+        : selectPublic(pool, listedFor("$1"), [viewerId ?? null]);
+    },
+
+    async setVisibility(id, viewerId, visibility) {
+      const result = await pool.query(
+        `UPDATE clips AS clip SET is_private = $3, is_unlisted = $4
+         WHERE id = $1 AND ${canEditClip("$2")} AND (expires_at IS NULL OR expires_at > now())`,
+        [id, viewerId, visibility === "private", visibility === "unlisted"],
+      );
+      return (result.rowCount ?? 0) > 0;
     },
 
     async deleteAny(id, viewerId) {
@@ -333,7 +372,7 @@ export function createClipRepository(pool: DatabasePool): ClipRepository {
     async totalStoredBytes(viewerId) {
       const result = await pool.query<{ total: string | null }>(
         `SELECT sum(size_bytes) AS total FROM clips clip WHERE status = 'ready'
-        ${viewerId === undefined ? "" : `AND ${visibleTo("$1")}`}`,
+        ${viewerId === undefined ? "" : `AND ${listedFor("$1")}`}`,
         viewerId === undefined ? [] : [viewerId],
       );
       return Number(result.rows[0]?.total ?? 0);

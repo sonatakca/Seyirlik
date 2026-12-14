@@ -78,11 +78,13 @@ function attachmentDisposition(fileName: string): string {
  * What a clip's page shows. The same shape for the public link and for its
  * maker, so the page has one thing to read.
  */
-export function toClipDto(clip: PublicClipRow) {
+export function toClipDto(clip: PublicClipRow, viewerId?: string) {
   const ready = clip.status === "ready";
   return {
     id: clip.id,
-    isPrivate: clip.isPrivate,
+    visibility: clip.visibility,
+    canEditClip: clip.canEditClip,
+    isMine: clip.createdBy === viewerId,
     status: clip.status,
     progress: ready ? 1 : clip.progress,
     failure: clip.status === "failed" ? clip.failure : null,
@@ -123,9 +125,18 @@ export type ClipDto = ReturnType<typeof toClipDto>;
  * or the site owner, including on the poster and every video range request. */
 export function createClipRoutes(
   service: ClipService,
-  repository: Pick<ClipRepository, "getPublic" | "listPublic">,
+  repository: Pick<
+    ClipRepository,
+    "getPublic" | "listPublic" | "setVisibility"
+  >,
   resolveSession: RouteSessionResolver,
 ): RouteDefinition[] {
+  function visibilityOf(value: unknown) {
+    if (value === "public" || value === "unlisted" || value === "private")
+      return value;
+    throw validationError("visibility is invalid.");
+  }
+
   const lifetimeOf = (value: unknown): ClipLifetime => {
     if (!CLIP_LIFETIMES.includes(value as ClipLifetime)) {
       throw validationError("lifetime is invalid.");
@@ -133,17 +144,27 @@ export function createClipRoutes(
     return value as ClipLifetime;
   };
 
+  async function editableVideo(context: RouteContext) {
+    const id = requireUuid(context.params.clipId, "clipId");
+    const clip = await repository.getPublic(
+      id,
+      context.requirePrincipal().userId,
+    );
+    if (!clip?.canEditClip || clip.status !== "ready") throw clipNotFound();
+    return clip;
+  }
+
   async function sharedClip(context: RouteContext) {
     context.response.setHeader("Cache-Control", CLIP_MEDIA_CACHE);
     const id = requireUuid(context.params.clipId, "clipId");
     const viewer = await resolveSession(context.request);
     const clip = await repository.getPublic(id, viewer?.userId);
     if (!clip) throw clipNotFound();
-    return clip;
+    return { clip, viewerId: viewer?.userId };
   }
 
   async function readyClip(context: RouteContext) {
-    const clip = await sharedClip(context);
+    const { clip } = await sharedClip(context);
     if (clip.status !== "ready") throw clipNotFound();
     return clip;
   }
@@ -163,6 +184,7 @@ export function createClipRoutes(
           "audioStreamIndex",
           "subtitleStreamIndex",
           "lifetime",
+          "visibility",
         ]);
         const sessionId = requireUuid(
           requireBodyString(body, "sessionId", { maxLength: 64 }),
@@ -185,6 +207,7 @@ export function createClipRoutes(
         ) {
           throw validationError("caption is invalid.");
         }
+
         const rawLifetime = body.lifetime;
         if (
           rawLifetime !== undefined &&
@@ -203,7 +226,10 @@ export function createClipRoutes(
 
         const clip = await service.request({
           userId: principal.userId,
-          isPrivate: false,
+          visibility:
+            body.visibility === undefined
+              ? "unlisted"
+              : visibilityOf(body.visibility),
           sessionId,
           startMs,
           endMs,
@@ -218,7 +244,7 @@ export function createClipRoutes(
         sendCreated(
           context.response,
           context.requestId,
-          toClipDto(created),
+          toClipDto(created, principal.userId),
           `${OWN_API_V1_BASE_PATH}/clips/${clip.id}`,
         );
       },
@@ -231,11 +257,17 @@ export function createClipRoutes(
       access: "authenticated",
       handle: async (context) => {
         const principal = context.requirePrincipal();
-        const clips = await repository.listPublic({
-          createdBy: principal.userId,
-        });
+        const clips = await repository.listPublic(
+          context.url.searchParams.get("scope") === "public"
+            ? { viewerId: principal.userId, publicOnly: true }
+            : { createdBy: principal.userId },
+        );
         context.response.setHeader("Cache-Control", "private, no-store");
-        sendData(context.response, context.requestId, clips.map(toClipDto));
+        sendData(
+          context.response,
+          context.requestId,
+          clips.map((clip) => toClipDto(clip, principal.userId)),
+        );
       },
     },
 
@@ -252,7 +284,7 @@ export function createClipRoutes(
         ]);
         context.response.setHeader("Cache-Control", "private, no-store");
         sendData(context.response, context.requestId, {
-          clips: clips.map(toClipDto),
+          clips: clips.map((clip) => toClipDto(clip, viewerId)),
           storage,
         });
       },
@@ -276,7 +308,11 @@ export function createClipRoutes(
           ? await repository.getPublic(clipId, viewerId)
           : null;
         if (!clip) throw clipNotFound();
-        sendData(context.response, context.requestId, toClipDto(clip));
+        sendData(
+          context.response,
+          context.requestId,
+          toClipDto(clip, viewerId),
+        );
       },
     },
 
@@ -295,6 +331,62 @@ export function createClipRoutes(
     },
 
     {
+      method: "GET",
+      path: "/clips/:clipId/frames",
+      access: "authenticated",
+      handle: async (context) => {
+        const clip = await editableVideo(context);
+        context.response.setHeader("Cache-Control", "private, no-store");
+        sendData(
+          context.response,
+          context.requestId,
+          await service.frameTimes(clip.id),
+        );
+      },
+    },
+    {
+      method: "PUT",
+      path: "/clips/:clipId/poster",
+      access: "authenticated",
+      handle: async (context) => {
+        const clip = await editableVideo(context);
+        const body = asObjectBody(await context.readJson(1024), ["frame"]);
+        const frame = requireBodyInteger(body, "frame", {
+          min: 0,
+          max: 100000,
+        });
+        await service.setPoster(clip.id, frame);
+        sendNoContent(context.response);
+      },
+    },
+
+    {
+      method: "PATCH",
+      path: "/clips/:clipId",
+      access: "authenticated",
+      handle: async (context) => {
+        const id = requireUuid(context.params.clipId, "clipId");
+        const { userId } = context.requirePrincipal();
+        const { visibility } = asObjectBody(await context.readJson(1024), [
+          "visibility",
+        ]);
+
+        if (
+          !(await repository.setVisibility(
+            id,
+            userId,
+            visibilityOf(visibility),
+          ))
+        )
+          throw clipNotFound();
+        const clip = await repository.getPublic(id, userId);
+        if (!clip) throw clipNotFound();
+        context.response.setHeader("Cache-Control", "private, no-store");
+        sendData(context.response, context.requestId, toClipDto(clip, userId));
+      },
+    },
+
+    {
       // The maker's view: the same as the link's, and it says the clip is theirs.
       method: "GET",
       path: "/clips/:clipId",
@@ -307,7 +399,11 @@ export function createClipRoutes(
         );
         if (!clip || clip.createdBy !== principal.userId) throw clipNotFound();
         context.response.setHeader("Cache-Control", "private, no-store");
-        sendData(context.response, context.requestId, toClipDto(clip));
+        sendData(
+          context.response,
+          context.requestId,
+          toClipDto(clip, principal.userId),
+        );
       },
     },
 
@@ -331,8 +427,12 @@ export function createClipRoutes(
       path: "/share/clips/:clipId",
       access: "public",
       handle: async (context) => {
-        const clip = await sharedClip(context);
-        sendData(context.response, context.requestId, toClipDto(clip));
+        const { clip, viewerId } = await sharedClip(context);
+        sendData(
+          context.response,
+          context.requestId,
+          toClipDto(clip, viewerId),
+        );
       },
     },
 

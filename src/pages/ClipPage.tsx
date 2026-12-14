@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Check, Download, Link2, Play, Trash2 } from "lucide-react";
 import { OwnApiClientError } from "../api/ownApi/client";
+import { ClipThumbnail } from "../components/ClipThumbnail";
+import { ClipVisibilityControl } from "../components/ClipVisibility";
 import { NavbarWordmark } from "../components/NavbarWordmark";
 import { LoadingRing } from "../components/LoadingRing";
 import { formatTime } from "../components/player/PlayerControls";
@@ -15,7 +17,6 @@ import {
   clipTitleLine,
   deleteAnyClip,
   deleteClip,
-  getOwnClip,
   getSharedClip,
   type ClipDto,
 } from "../lib/clipsApi";
@@ -98,14 +99,16 @@ function ClipViewer({ clipId }: { clipId: string }) {
   const { t, language } = useLanguage();
   const navigate = useNavigate();
   const [state, setState] = useState<PageState>({ status: "loading" });
-  const [isOwner, setIsOwner] = useState(false);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [revision, setRevision] = useState(0);
+  const [aspect, setAspect] = useState<number>();
   const [copied, setCopied] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteFailed, setDeleteFailed] = useState(false);
   const signedIn = isAuthenticated();
   const admin = signedIn && isAdministrator();
   const location = useLocation();
-  const allClips = admin && location.state?.clipScope === "all";
+  const allClips = signedIn && location.state?.clipScope === "all";
   const library = allClips ? "/clips?scope=all" : "/clips";
 
   const clip = state.status === "found" ? state.clip : null;
@@ -139,19 +142,6 @@ function ClipViewer({ clipId }: { clipId: string }) {
       window.clearTimeout(timer);
     };
   }, [clipId]);
-
-  // Only its maker can open the private view, so it answering says whose it is.
-  useEffect(() => {
-    if (!signedIn || admin) return;
-    let cancelled = false;
-    getOwnClip(clipId).then(
-      () => !cancelled && setIsOwner(true),
-      () => undefined,
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [clipId, signedIn, admin]);
 
   useEffect(() => {
     if (!copied) return undefined;
@@ -210,14 +200,37 @@ function ClipViewer({ clipId }: { clipId: string }) {
     );
   } else {
     const initial = clip.sharedBy.trim().charAt(0).toLocaleUpperCase() || "?";
+    const ratio =
+      aspect ??
+      (clip.video?.width && clip.video.height
+        ? clip.video.width / clip.video.height
+        : 16 / 9);
     content = (
-      <article className="space-y-6">
-        <div className="relative overflow-hidden bg-black">
+      <article className="mx-auto w-full max-w-[1600px] space-y-4 px-3 sm:px-6 lg:px-8">
+        <div
+          className="relative mx-auto overflow-hidden rounded-2xl bg-black"
+          style={{
+            maxWidth: `calc(max(14rem, 100dvh - var(--clip-space)) * ${ratio})`,
+          }}
+        >
           {clip.video ? (
             <video
+              ref={videoRef}
+              key={revision}
               className="block h-auto w-full bg-black object-contain"
+              onLoadedMetadata={({ currentTarget }) => {
+                if (currentTarget.videoHeight)
+                  setAspect(
+                    currentTarget.videoWidth / currentTarget.videoHeight,
+                  );
+              }}
               src={clipMediaUrl(clip.video.path)}
-              poster={clip.poster ? clipMediaUrl(clip.poster.path) : undefined}
+              poster={
+                clip.poster
+                  ? clipMediaUrl(clip.poster.path) +
+                    (revision ? `?v=${revision}` : "")
+                  : undefined
+              }
               controls
               playsInline
               preload="metadata"
@@ -249,7 +262,7 @@ function ClipViewer({ clipId }: { clipId: string }) {
           )}
         </div>
 
-        <div className="mx-auto grid w-full max-w-[1600px] gap-6 px-4 sm:px-6 md:grid-cols-[minmax(0,1fr)_17rem] lg:px-8">
+        <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_18rem]">
           <div className="flex min-w-0 gap-4 sm:gap-6">
             <ClipCover itemId={clip.title.itemId} />
             <div className="min-w-0 flex-1 space-y-3 [overflow-wrap:anywhere]">
@@ -297,6 +310,11 @@ function ClipViewer({ clipId }: { clipId: string }) {
           </div>
 
           <div className="flex flex-col gap-2">
+            <ClipVisibilityControl
+              clip={clip}
+              onChanged={(next) => setState({ status: "found", clip: next })}
+              disabled={isDeleting}
+            />
             {clip.video ? (
               <a
                 href={clipMediaUrl(clip.video.downloadPath)}
@@ -307,19 +325,23 @@ function ClipViewer({ clipId }: { clipId: string }) {
                 {t("clips.download")}
               </a>
             ) : null}
-            <button
-              type="button"
-              className={secondaryButton}
-              onClick={() => {
-                void navigator.clipboard?.writeText(clipShareUrl(clip.id)).then(
-                  () => setCopied(true),
-                  () => undefined,
-                );
-              }}
-            >
-              {copied ? <Check size={17} /> : <Link2 size={17} />}
-              {t(copied ? "clips.linkCopied" : "clips.copyLink")}
-            </button>
+            {clip.visibility !== "private" && (
+              <button
+                type="button"
+                className={secondaryButton}
+                onClick={() => {
+                  void navigator.clipboard
+                    ?.writeText(clipShareUrl(clip.id))
+                    .then(
+                      () => setCopied(true),
+                      () => undefined,
+                    );
+                }}
+              >
+                {copied ? <Check size={17} /> : <Link2 size={17} />}
+                {t(copied ? "clips.linkCopied" : "clips.copyLink")}
+              </button>
+            )}
             {signedIn ? (
               <Link to={watchPath} className={secondaryButton}>
                 <Play size={15} fill="currentColor" />
@@ -333,29 +355,39 @@ function ClipViewer({ clipId }: { clipId: string }) {
                 {t("clips.signInToWatch")}
               </Link>
             )}
-            {admin || isOwner ? (
-              <button
-                type="button"
-                disabled={isDeleting}
-                className="mt-2 inline-flex min-h-9 items-center justify-center gap-2 rounded-xl px-3 text-xs font-bold text-white/60 transition hover:bg-white/[0.08] hover:text-red-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-50"
-                onClick={() => {
-                  if (!window.confirm(t("clips.deleteConfirm"))) return;
-                  setIsDeleting(true);
-                  setDeleteFailed(false);
-                  const remove = admin ? deleteAnyClip : deleteClip;
-                  remove(clip.id).then(
-                    () => navigate(library, { replace: true }),
-                    () => {
-                      setIsDeleting(false);
-                      setDeleteFailed(true);
-                    },
-                  );
-                }}
-              >
-                <Trash2 size={14} />
-                {t("clips.delete")}
-              </button>
-            ) : null}
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {clip.canEditClip && clip.video && (
+                <ClipThumbnail
+                  clipId={clip.id}
+                  src={clipMediaUrl(clip.video.path)}
+                  player={videoRef}
+                  onSaved={() => setRevision(Date.now())}
+                />
+              )}
+              {admin || clip.isMine ? (
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  className="inline-flex min-h-9 items-center justify-center gap-2 rounded-xl px-3 text-xs font-bold text-white/60 transition hover:bg-white/[0.08] hover:text-red-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-50"
+                  onClick={() => {
+                    if (!window.confirm(t("clips.deleteConfirm"))) return;
+                    setIsDeleting(true);
+                    setDeleteFailed(false);
+                    const remove = admin ? deleteAnyClip : deleteClip;
+                    remove(clip.id).then(
+                      () => navigate(library, { replace: true }),
+                      () => {
+                        setIsDeleting(false);
+                        setDeleteFailed(true);
+                      },
+                    );
+                  }}
+                >
+                  <Trash2 size={14} />
+                  {t("clips.delete")}
+                </button>
+              ) : null}
+            </div>
             {deleteFailed && (
               <p role="alert" className="text-center text-sm text-red-200">
                 {t("clips.deleteFailed")}
@@ -368,7 +400,7 @@ function ClipViewer({ clipId }: { clipId: string }) {
   }
 
   return (
-    <main className="min-h-[100dvh] bg-[#08080a] pb-20 pt-[env(safe-area-inset-top)] text-white">
+    <main className="min-h-[100dvh] bg-[#08080a] pb-4 [--clip-space:31rem] md:[--clip-space:20rem] lg:[--clip-space:22.5rem] pt-[env(safe-area-inset-top)] text-white">
       <header className="mx-auto flex h-14 w-full max-w-[1600px] items-end justify-between px-4 pb-2 lg:h-24 lg:items-center lg:px-8 lg:pb-0">
         <Link
           to={signedIn ? "/home" : "/"}

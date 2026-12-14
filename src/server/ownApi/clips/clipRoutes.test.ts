@@ -16,7 +16,12 @@ function setup(rows: PublicClipRow[] = [], viewerId?: string) {
   const received: ClipRequest[] = [];
   const lifetimes: Array<[string, ClipLifetime]> = [];
   const listed: Array<{ createdBy?: string }> = [];
+  const posters: number[] = [];
   const service = {
+    frameTimes: async () => [0, 0.04],
+    setPoster: async (_id: string, frame: number) => {
+      posters.push(frame);
+    },
     request: async (input: ClipRequest) => {
       received.push(input);
       throw new Error("stop");
@@ -31,10 +36,19 @@ function setup(rows: PublicClipRow[] = [], viewerId?: string) {
   const routes = createClipRoutes(
     service,
     {
+      setVisibility: async (id, makerId, visibility) => {
+        const clip = rows.find(
+          (row) => row.id === id && row.createdBy === makerId,
+        );
+        if (!clip) return false;
+        clip.visibility = visibility;
+        return true;
+      },
       getPublic: async (id, viewer) =>
         rows.find(
           (row) =>
-            row.id === id && (!row.isPrivate || row.createdBy === viewer),
+            row.id === id &&
+            (row.visibility !== "private" || row.createdBy === viewer),
         ) ?? null,
       listPublic: async (filter) => {
         listed.push(filter);
@@ -60,6 +74,7 @@ function setup(rows: PublicClipRow[] = [], viewerId?: string) {
     method: string,
     path: string,
     options: {
+      query?: string;
       body?: unknown;
       params?: Record<string, string>;
       isAdministrator?: boolean;
@@ -79,7 +94,7 @@ function setup(rows: PublicClipRow[] = [], viewerId?: string) {
         statusCode: 200,
       },
       requestId: "req",
-      url: new URL(`http://localhost/ownAPI/v1${path}`),
+      url: new URL(`http://localhost/ownAPI/v1${path}${options.query ?? ""}`),
       params: options.params ?? {},
       method,
       requirePrincipal: () => ({
@@ -96,14 +111,15 @@ function setup(rows: PublicClipRow[] = [], viewerId?: string) {
     }
   }
 
-  return { call, received, lifetimes, listed, routes };
+  return { posters, call, received, lifetimes, listed, routes };
 }
 
 function row(id: string, createdBy: string): PublicClipRow {
   return {
     id,
     createdBy,
-    isPrivate: false,
+    canEditClip: true,
+    visibility: "public",
     itemId: "item",
     mediaFileId: null,
     startMs: 0,
@@ -232,7 +248,7 @@ describe("an administrator's changes", () => {
 });
 
 describe("shared clip privacy", () => {
-  const hidden = { ...row(CLIP, "maker"), isPrivate: true };
+  const hidden = { ...row(CLIP, "maker"), visibility: "private" as const };
   it.each([
     "/share/clips/:clipId",
     "/share/clips/:clipId/video.mp4",
@@ -252,6 +268,89 @@ describe("shared clip privacy", () => {
     expect(
       (await call("GET", "/share/clips/:clipId", { params: { clipId: CLIP } }))
         .body,
-    ).toMatchObject({ data: { isPrivate: true } });
+    ).toMatchObject({ data: { visibility: "private" as const } });
   });
+});
+
+describe("changing clip privacy", () => {
+  it("creates private clips from the start and rejects ambiguous values", async () => {
+    const { call, received } = setup();
+    const body = {
+      sessionId: SESSION,
+      startMs: 0,
+      endMs: 1000,
+      visibility: "private",
+    };
+    await call("POST", "/clips", { body });
+    expect(received[0]?.visibility).toBe("private");
+    for (const visibility of ["true", null, 1]) {
+      expect(
+        (await call("POST", "/clips", { body: { ...body, visibility } })).error
+          ?.statusCode,
+      ).toBe(422);
+    }
+    expect(received).toHaveLength(1);
+  });
+  it("lets the maker toggle access and restores the existing link", async () => {
+    const { call } = setup([row(CLIP, "maker"), row(SESSION, "other")]);
+    const update = (clipId: string, visibility: unknown) =>
+      call("PATCH", "/clips/:clipId", {
+        params: { clipId },
+        body: { visibility },
+        isAdministrator: true,
+      });
+    const read = () =>
+      call("GET", "/share/clips/:clipId", { params: { clipId: CLIP } });
+    expect((await update(SESSION, "private")).error?.statusCode).toBe(404);
+    expect((await update(CLIP, "false")).error?.statusCode).toBe(422);
+    expect((await update(CLIP, "private")).body).toMatchObject({
+      data: { visibility: "private", isMine: true },
+    });
+    expect((await read()).error?.statusCode).toBe(404);
+    await update(CLIP, "unlisted");
+    expect((await read()).body).toMatchObject({
+      data: { visibility: "unlisted", isMine: false },
+    });
+  });
+});
+
+it("requires sign-in to browse public clips", async () => {
+  const { routes, call, listed } = setup();
+  expect(
+    routes.find((r) => r.path === "/clips" && r.method === "GET")?.access,
+  ).toBe("authenticated");
+  await call("GET", "/clips", { query: "?scope=public" });
+  expect(listed).toEqual([{ viewerId: "maker", publicOnly: true }]);
+});
+
+describe("clip thumbnails", () => {
+  const params = { clipId: CLIP };
+  it("blocks other administrators from reading frames or saving a poster", async () => {
+    const { call, posters } = setup([
+      { ...row(CLIP, "other"), canEditClip: false },
+    ]);
+    const options = { params, isAdministrator: true, body: { frame: 1 } };
+    expect(
+      (await call("GET", "/clips/:clipId/frames", options)).error?.statusCode,
+    ).toBe(404);
+    expect(
+      (await call("PUT", "/clips/:clipId/poster", options)).error?.statusCode,
+    ).toBe(404);
+    expect(posters).toEqual([]);
+  });
+  it.each(["maker", "other"])(
+    "allows an authorized editor to select a frame for %s",
+    async (creator) => {
+      const { call, posters } = setup([row(CLIP, creator)]);
+      expect(
+        (await call("GET", "/clips/:clipId/frames", { params })).body,
+      ).toMatchObject({ data: [0, 0.04] });
+      const save = (frame: number) =>
+        call("PUT", "/clips/:clipId/poster", { params, body: { frame } });
+      for (const invalid of [-1, 0.5, 100001])
+        expect((await save(invalid)).error?.statusCode).toBe(422);
+      expect((await save(1)).error).toBeUndefined();
+      expect(posters).toEqual([1]);
+    },
+  );
 });
