@@ -20,7 +20,9 @@ import {
 
 /** A day of milliseconds times two: comfortably past the longest title. */
 const MAX_TIME_MS = 2 * 86_400_000;
-const MAX_STREAM_INDEX = 9_999;
+// Downloaded subtitles are numbered from 10,000, past every embedded stream;
+// the same ceiling as playback.
+const MAX_STREAM_INDEX = 100_000;
 
 /**
  * Short, because a clip its maker deletes should stop playing soon after,
