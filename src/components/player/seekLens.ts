@@ -28,6 +28,8 @@ import {
 
 const NUDGE_PX = 4;
 const RIPPLE_MS = 700;
+/** As long as the lens layers' own fade on leaving. */
+const RIPPLE_HIDE_MS = 200;
 /** A seek with no key held (a tap, a click) lets go this long after it. */
 const RELEASE_IDLE_MS = 160;
 const SEEK_KEYS = new Set(["ArrowLeft", "ArrowRight"]);
@@ -38,6 +40,25 @@ function renderedOffset(element: HTMLElement) {
   }
 
   return new DOMMatrixReadOnly(getComputedStyle(element).transform).e;
+}
+
+/**
+ * A ripple still running when the bubble hides fades out on its own element,
+ * in step with the lens layers: its clip is not a fading layer (see
+ * PlayerOverlay).
+ */
+function fadeOutRipples(clip: HTMLElement | null) {
+  for (const ripple of Array.from(clip?.children ?? [])) {
+    if (!(ripple instanceof HTMLElement) || typeof ripple.animate !== "function") {
+      ripple.remove();
+      continue;
+    }
+
+    ripple.animate(
+      [{ opacity: getComputedStyle(ripple).opacity }, { opacity: 0 }],
+      { duration: RIPPLE_HIDE_MS, easing: "linear", fill: "forwards" },
+    ).onfinish = () => ripple.remove();
+  }
 }
 
 export function useSeekLens({
@@ -158,6 +179,7 @@ export function useSeekLens({
         element,
         first ? 0 : DEFLATE_MS,
       );
+      fadeOutRipples(rippleRef.current);
     }
   }, [disabled, visible]);
 

@@ -203,10 +203,12 @@ function SeekFeedbackLens({
               className="seyirlik-center-lens-rim absolute inset-0 rounded-full"
               variants={layerFade}
             />
-            <motion.span
+            {/* Not faded as a layer: an opacity animation here composited the
+                clip and Safari lost its rounding. Ripples fade themselves,
+                and on hiding (useSeekLens). */}
+            <span
               ref={rippleRef}
-              className="absolute inset-0 overflow-hidden rounded-full"
-              variants={layerFade}
+              className="seyirlik-seek-lens-ripple-clip absolute inset-0"
             />
             <motion.span className="absolute inset-0" variants={layerFade}>
               <motion.span

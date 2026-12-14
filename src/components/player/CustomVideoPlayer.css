@@ -110,14 +110,25 @@ body:has(.seyirlik-player-shell) {
     calc(var(--seek-lens-size) * -1.2);
   border-radius: 999px;
   pointer-events: none;
-  mix-blend-mode: soft-light;
+  /* A faint sheen, never a white ring. No blend mode: the bubble's
+     transformed layers isolate the ripple from the film, so a soft-light
+     ring drew as solid white. These alphas are what soft-light gave over
+     dark footage. */
   background: radial-gradient(
     closest-side,
     rgba(255, 255, 255, 0) 58%,
-    rgba(255, 255, 255, 0.95) 72%,
-    rgba(255, 255, 255, 0.25) 82%,
+    rgba(255, 255, 255, 0.22) 72%,
+    rgba(255, 255, 255, 0.06) 82%,
     rgba(255, 255, 255, 0) 94%
   );
+}
+
+/* clip-path, not just a rounded overflow: Safari dropped the rounding while
+   the ripple animated and showed its arcs past the bubble's edge. */
+.seyirlik-seek-lens-ripple-clip {
+  overflow: hidden;
+  border-radius: 999px;
+  clip-path: circle(50%);
 }
 
 .seyirlik-player-shell {
