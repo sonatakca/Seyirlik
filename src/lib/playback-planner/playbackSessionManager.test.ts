@@ -1,6 +1,16 @@
 // @vitest-environment node
 import { EventEmitter } from "node:events";
-import { access, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -124,9 +134,19 @@ function createManager(options: {
   startupTimeoutMs?: number;
   runtimeProfileProvider?: PlaybackSessionManagerOptions["runtimeProfileProvider"];
   maxConcurrentVideoTranscodes?: number;
+  space?: Pick<
+    PlaybackSessionManagerOptions,
+    | "freeBytesProvider"
+    | "minFreeBytes"
+    | "stopBelowFreeBytes"
+    | "spaceCheckIntervalMs"
+  >;
 }) {
   const child = options.child ?? createFakeChildProcess();
   const manager = new PlaybackSessionManager({
+    // The test machine's own free space is not what these tests are about.
+    freeBytesProvider: () => Promise.resolve(null),
+    ...options.space,
     hlsStartupTimeoutMs: options.startupTimeoutMs ?? 500,
     hlsStartupPollMs: 10,
     killGraceMs: 1,
@@ -797,5 +817,117 @@ describe("PlaybackSessionManager HLS readiness", () => {
     });
 
     await manager.stopSession(session.sessionId);
+  });
+
+  describe("keeping room on the output volume", () => {
+    const GB = 1024 ** 3;
+
+    async function startReadySession(
+      manager: PlaybackSessionManager,
+      playlistPath: () => string,
+    ) {
+      const promise = manager.createSession(hlsPlan(), mediaAnalysis());
+      await vi.waitFor(() => expect(playlistPath()).not.toBe(""));
+      await writeReadyPlaylist(playlistPath());
+      return promise;
+    }
+
+    it("refuses a new live session when the volume is below its floor", async () => {
+      const spawned: string[][] = [];
+      const { manager } = createManager({
+        onSpawn: (args) => spawned.push(args),
+        space: {
+          freeBytesProvider: () => Promise.resolve(10 * GB),
+          minFreeBytes: 30 * GB,
+        },
+      });
+
+      await expect(
+        manager.createSession(hlsPlan(), mediaAnalysis()),
+      ).rejects.toMatchObject({
+        code: "PLAYBACK_STORAGE_LOW",
+        statusCode: 503,
+      });
+      expect(spawned).toEqual([]);
+    });
+
+    it("stops the least recently used sessions until the volume is above the stop floor", async () => {
+      let free = 50 * GB;
+      const children = [createFakeChildProcess(), createFakeChildProcess()];
+      const playlists: string[] = [];
+      let spawnCount = 0;
+      const manager = new PlaybackSessionManager({
+        hlsStartupTimeoutMs: 500,
+        hlsStartupPollMs: 10,
+        killGraceMs: 1,
+        minFreeBytes: 30 * GB,
+        stopBelowFreeBytes: 12 * GB,
+        spaceCheckIntervalMs: 60_000,
+        freeBytesProvider: () => Promise.resolve(free),
+        runtimeProfileProvider: () =>
+          Promise.resolve({
+            videoEncoder: "libx264",
+            hardwareAccelerated: false,
+            softwareThreads: 2,
+            availableVideoEncoders: ["libx264"],
+            supportsHdrToneMapping: true,
+          }),
+        spawnProcess: (_command, args) => {
+          const playlist = String(args[args.length - 1]);
+          playlists.push(playlist);
+          outputDirs.push(path.dirname(playlist));
+          return children[spawnCount++] as never;
+        },
+      });
+
+      const older = await startReadySession(manager, () => playlists[0] ?? "");
+      const newer = await startReadySession(manager, () => playlists[1] ?? "");
+      older.lastAccessedAt = new Date(Date.now() - 60_000);
+
+      // Above the stop floor nothing is touched, even below the start floor.
+      free = 20 * GB;
+      await expect(manager.enforceFreeSpace()).resolves.toEqual([]);
+
+      // Stopping the older session is enough once it frees its share.
+      free = 8 * GB;
+      const stop = manager.stopSession.bind(manager);
+      vi.spyOn(manager, "stopSession").mockImplementation(async (id) => {
+        await stop(id);
+        free += 10 * GB;
+      });
+      await expect(manager.enforceFreeSpace()).resolves.toEqual([
+        older.sessionId,
+      ]);
+      expect(children[0]!.kill).toHaveBeenCalledWith("SIGTERM");
+      expect(manager.getSession(older.sessionId)).toBeUndefined();
+      expect(manager.getSession(newer.sessionId)).toBeDefined();
+      await expectMissing(older.outputDir);
+
+      await manager.stopAllSessions();
+    });
+
+    it("removes session directories it does not own once they are old, and nothing else", async () => {
+      const root = await mkdtemp(path.join(tmpdir(), "seyirlik-orphans-"));
+      outputDirs.push(root);
+      const old = path.join(root, "seyirlik-playback-old");
+      const young = path.join(root, "seyirlik-playback-young");
+      const unrelated = path.join(root, "images");
+      for (const dir of [old, young, unrelated]) {
+        await mkdir(dir);
+        await writeFile(path.join(dir, "segment_00000.m4s"), "seg");
+      }
+      const longAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      await utimes(old, longAgo, longAgo);
+      await utimes(unrelated, longAgo, longAgo);
+      const manager = new PlaybackSessionManager({
+        outputRoot: root,
+        freeBytesProvider: () => Promise.resolve(null),
+      });
+
+      await expect(manager.removeOrphanedOutput()).resolves.toEqual([old]);
+      await expectMissing(old);
+      await expect(stat(young)).resolves.toBeTruthy();
+      await expect(stat(unrelated)).resolves.toBeTruthy();
+    });
   });
 });

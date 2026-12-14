@@ -4,7 +4,7 @@ import {
   type SpawnOptions,
 } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, statfs } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildFfmpegCommand } from "./ffmpegCommandBuilder";
@@ -75,6 +75,18 @@ export interface PlaybackSessionManagerOptions {
   outputRoot?: string;
   sessionRouteBase?: string;
   maxConcurrentVideoTranscodes?: number;
+  /**
+   * Free space the output volume must keep for everything else on it. A new
+   * session is refused below this, so a live conversion never starts the
+   * fill that ends with the database unable to write.
+   */
+  minFreeBytes?: number;
+  /** Below this, running sessions are stopped, least recently used first. */
+  stopBelowFreeBytes?: number;
+  /** How often running sessions check the volume. */
+  spaceCheckIntervalMs?: number;
+  /** Free bytes on the output volume, or null when it cannot be asked. */
+  freeBytesProvider?: (root: string) => Promise<number | null>;
   preferredVideoEncoder?: string;
   softwareThreads?: number;
   runtimeProfileProvider?: () => Promise<FfmpegRuntimeProfile>;
@@ -91,6 +103,17 @@ const DEFAULT_HLS_STARTUP_POLL_MS = 100;
 const DEFAULT_TEMP_PREFIX = "seyirlik-playback-";
 const DEFAULT_SESSION_ROUTE_BASE = "/api/playback/sessions";
 const DEFAULT_MAX_CONCURRENT_VIDEO_TRANSCODES = 1;
+/*
+ * A stream copy writes the source's own bitrate as fast as the disk allows, so
+ * one session of a 4K remux is 20-30 GB within minutes. Generated storage
+ * shares its volume with PostgreSQL on the Windows server, so these floors are
+ * what stand between a film and the whole site going down.
+ */
+const DEFAULT_MIN_FREE_BYTES = 30 * 1024 ** 3;
+const DEFAULT_STOP_BELOW_FREE_BYTES = 12 * 1024 ** 3;
+const DEFAULT_SPACE_CHECK_INTERVAL_MS = 5_000;
+/** A session directory this young may belong to a process still starting. */
+const ORPHAN_MIN_AGE_MS = 10 * 60 * 1000;
 const STDERR_TAIL_LIMIT = 8_000;
 const HLS_MAP_URI_PATTERN = /\bURI="([^"]+)"/g;
 
@@ -132,6 +155,15 @@ export class PlaybackCapacityError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "PlaybackCapacityError";
+  }
+}
+
+export class PlaybackStorageLowError extends PlaybackCapacityError {
+  override code = "PLAYBACK_STORAGE_LOW";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "PlaybackStorageLowError";
   }
 }
 
@@ -318,6 +350,19 @@ async function inspectOutputDirectory(
   }
 }
 
+async function readFreeBytes(root: string): Promise<number | null> {
+  try {
+    const counters = await statfs(root, { bigint: true });
+    return Number(counters.bsize * counters.bavail);
+  } catch {
+    return null;
+  }
+}
+
+function formatGigabytes(bytes: number): string {
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
 export class PlaybackSessionManager {
   readonly outputRoot: string;
   private sessions = new Map<string, PlaybackSession>();
@@ -330,6 +375,12 @@ export class PlaybackSessionManager {
   private sessionRouteBase: string;
   private maxConcurrentVideoTranscodes: number;
   private reservedVideoTranscodes = 0;
+  private minFreeBytes: number;
+  private stopBelowFreeBytes: number;
+  private spaceCheckIntervalMs: number;
+  private freeBytesProvider: (root: string) => Promise<number | null>;
+  private spaceWatch: ReturnType<typeof setInterval> | null = null;
+  private enforcingSpace: Promise<string[]> | null = null;
   private runtimeProfileProvider: () => Promise<FfmpegRuntimeProfile>;
   private runtimeProfilePromise: Promise<FfmpegRuntimeProfile> | null = null;
   private resolvedRuntimeProfile: FfmpegRuntimeProfile | null = null;
@@ -365,6 +416,14 @@ export class PlaybackSessionManager {
           maxConcurrentSoftwareTranscodes: this.maxConcurrentVideoTranscodes,
         }));
     this.spawnProcess = options.spawnProcess ?? spawn;
+    this.minFreeBytes = options.minFreeBytes ?? DEFAULT_MIN_FREE_BYTES;
+    this.stopBelowFreeBytes = Math.min(
+      this.minFreeBytes,
+      options.stopBelowFreeBytes ?? DEFAULT_STOP_BELOW_FREE_BYTES,
+    );
+    this.spaceCheckIntervalMs =
+      options.spaceCheckIntervalMs ?? DEFAULT_SPACE_CHECK_INTERVAL_MS;
+    this.freeBytesProvider = options.freeBytesProvider ?? readFreeBytes;
   }
 
   private getActiveVideoTranscodeCount(): number {
@@ -459,6 +518,7 @@ export class PlaybackSessionManager {
         );
       });
       this.sessions.set(sessionId, nextSession);
+      this.watchSpace();
       await this.waitForInitialPlaylist(nextSession, command.playlistPath);
 
       console.info(
@@ -526,6 +586,13 @@ export class PlaybackSessionManager {
   ): Promise<PlaybackSession> {
     if (!plan.requiresFfmpeg) {
       throw new Error("Direct-play plans do not need FFmpeg sessions.");
+    }
+
+    const freeBytes = await this.freeBytesProvider(this.outputRoot);
+    if (freeBytes !== null && freeBytes < this.minFreeBytes) {
+      throw new PlaybackStorageLowError(
+        `Only ${formatGigabytes(freeBytes)} is free where live conversions are written; one needs ${formatGigabytes(this.minFreeBytes)} free so the server keeps room for everything else.`,
+      );
     }
 
     const isVideoTranscode = plan.video.action === "transcode";
@@ -935,11 +1002,101 @@ export class PlaybackSessionManager {
   }
 
   async stopAllSessions(): Promise<void> {
+    if (this.spaceWatch) clearInterval(this.spaceWatch);
+    this.spaceWatch = null;
     const sessionIds = this.getActiveSessionIds();
 
     await Promise.all(
       sessionIds.map((sessionId) => this.stopSession(sessionId)),
     );
+  }
+
+  /**
+   * Stops sessions, least recently used first, until the output volume is
+   * back above the stop floor. Returns the sessions it stopped.
+   */
+  async enforceFreeSpace(): Promise<string[]> {
+    this.enforcingSpace ??= this.stopSessionsForSpace().finally(() => {
+      this.enforcingSpace = null;
+    });
+    return this.enforcingSpace;
+  }
+
+  private async stopSessionsForSpace(): Promise<string[]> {
+    const stopped: string[] = [];
+    const byAge = Array.from(this.sessions.values()).sort(
+      (left, right) =>
+        left.lastAccessedAt.getTime() - right.lastAccessedAt.getTime(),
+    );
+
+    for (const session of byAge) {
+      const freeBytes = await this.freeBytesProvider(this.outputRoot);
+      if (freeBytes === null || freeBytes >= this.stopBelowFreeBytes) break;
+      console.warn(
+        `[Seyirlik Playback Backend] Stopping live session ${session.sessionId}: ${formatGigabytes(freeBytes)} free where live conversions are written, below the ${formatGigabytes(this.stopBelowFreeBytes)} floor.`,
+      );
+      await this.stopSession(session.sessionId);
+      stopped.push(session.sessionId);
+    }
+
+    return stopped;
+  }
+
+  private watchSpace(): void {
+    if (this.spaceWatch) return;
+    this.spaceWatch = setInterval(() => {
+      if (this.sessions.size === 0) {
+        if (this.spaceWatch) clearInterval(this.spaceWatch);
+        this.spaceWatch = null;
+        return;
+      }
+      void this.enforceFreeSpace().catch(() => undefined);
+    }, this.spaceCheckIntervalMs);
+    this.spaceWatch.unref?.();
+  }
+
+  /**
+   * Removes session directories no session of this process owns: what a
+   * crash, a killed service or a lost race left behind. Only the process that
+   * creates sessions may call this, because a worker sharing the root would
+   * otherwise delete the server's live output.
+   */
+  async removeOrphanedOutput(now = Date.now()): Promise<string[]> {
+    const owned = new Set(
+      Array.from(this.sessions.values()).map((session) => session.outputDir),
+    );
+    const removed: string[] = [];
+    let entries: string[];
+    try {
+      entries = await readdir(this.outputRoot);
+    } catch {
+      return removed;
+    }
+
+    for (const name of entries) {
+      if (!name.startsWith(this.tempPrefix)) continue;
+      const directory = join(this.outputRoot, name);
+      if (owned.has(directory)) continue;
+      try {
+        const info = await stat(directory);
+        if (!info.isDirectory()) continue;
+        if (now - info.mtimeMs < ORPHAN_MIN_AGE_MS) continue;
+        await rm(directory, {
+          recursive: true,
+          force: true,
+          maxRetries: 3,
+          retryDelay: 200,
+        });
+        removed.push(directory);
+      } catch (error) {
+        console.warn(
+          `[Seyirlik Playback Backend] Could not remove orphaned session directory ${directory}:`,
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    }
+
+    return removed;
   }
 
   async cleanupIdleSessions(now = Date.now()): Promise<void> {
