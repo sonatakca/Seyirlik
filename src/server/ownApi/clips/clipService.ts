@@ -68,6 +68,7 @@ export const DEFAULT_CLIP_RESERVE_BYTES = 30 * 1024 ** 3;
 export const DEFAULT_CLIP_STORAGE_CAP_BYTES = 10 * 1_000_000_000;
 
 export interface ClipRequest {
+  isPrivate: boolean;
   userId: string;
   sessionId: string;
   startMs: number;
@@ -90,11 +91,15 @@ export interface ClipService {
   /** Deletes a clip its maker no longer wants shared; false when not theirs. */
   remove(clipId: string, userId: string): Promise<boolean>;
   /** An administrator's delete: any clip, whoever made it. */
-  removeAny(clipId: string): Promise<boolean>;
+  removeAny(clipId: string, viewerId: string): Promise<boolean>;
   /** Restarts a clip's link for `lifetime` from now; false when there is no clip. */
-  setLifetime(clipId: string, lifetime: ClipLifetime): Promise<boolean>;
+  setLifetime(
+    clipId: string,
+    lifetime: ClipLifetime,
+    viewerId: string,
+  ): Promise<boolean>;
   /** What finished clips hold, against the cap new clips are refused at. */
-  storage(): Promise<{ usedBytes: number; capBytes: number }>;
+  storage(viewerId: string): Promise<{ usedBytes: number; capBytes: number }>;
   filesOf(clipId: string): ClipFiles;
   /** Starts encoding queued clips. Only the process that serves playback should. */
   start(): Promise<void>;
@@ -545,6 +550,7 @@ export function createClipService({
         endMs: window.endMs,
         titleDurationMs,
         caption,
+        isPrivate: input.isPrivate,
         audioStreamIndex: input.audioStreamIndex,
         subtitleStreamIndex: input.subtitleStreamIndex,
         expiresAt: clipExpiry(lifetime),
@@ -561,21 +567,21 @@ export function createClipService({
       return true;
     },
 
-    async removeAny(clipId) {
-      const removed = await repository.deleteAny(clipId);
+    async removeAny(clipId, viewerId) {
+      const removed = await repository.deleteAny(clipId, viewerId);
       if (!removed) return false;
       if (current?.id === clipId) current.abort.abort();
       await removeFiles(clipId);
       return true;
     },
 
-    async setLifetime(clipId, lifetime) {
-      return repository.setExpiry(clipId, clipExpiry(lifetime));
+    async setLifetime(clipId, lifetime, viewerId) {
+      return repository.setExpiry(clipId, clipExpiry(lifetime), viewerId);
     },
 
-    async storage() {
+    async storage(viewerId) {
       return {
-        usedBytes: await repository.totalStoredBytes(),
+        usedBytes: await repository.totalStoredBytes(viewerId),
         capBytes: storageCapBytes,
       };
     },

@@ -12,7 +12,7 @@ type Outcome = {
   error?: { code?: string; statusCode?: number; message: string };
 };
 
-function setup(rows: PublicClipRow[] = []) {
+function setup(rows: PublicClipRow[] = [], viewerId?: string) {
   const received: ClipRequest[] = [];
   const lifetimes: Array<[string, ClipLifetime]> = [];
   const listed: Array<{ createdBy?: string }> = [];
@@ -28,15 +28,33 @@ function setup(rows: PublicClipRow[] = []) {
     removeAny: async (clipId: string) => rows.some((row) => row.id === clipId),
     storage: async () => ({ usedBytes: 5, capBytes: 10 }),
   } as unknown as ClipService;
-  const routes = createClipRoutes(service, {
-    getPublic: async (id) => rows.find((row) => row.id === id) ?? null,
-    listPublic: async (filter) => {
-      listed.push(filter);
-      return rows.filter(
-        (row) => !filter.createdBy || row.createdBy === filter.createdBy,
-      );
+  const routes = createClipRoutes(
+    service,
+    {
+      getPublic: async (id, viewer) =>
+        rows.find(
+          (row) =>
+            row.id === id && (!row.isPrivate || row.createdBy === viewer),
+        ) ?? null,
+      listPublic: async (filter) => {
+        listed.push(filter);
+        return rows.filter(
+          (row) => !filter.createdBy || row.createdBy === filter.createdBy,
+        );
+      },
     },
-  });
+    async () =>
+      viewerId
+        ? {
+            userId: viewerId,
+            username: "test",
+            displayName: "Test",
+            isAdministrator: true,
+            sessionId: SESSION,
+            sessionTokenHash: Buffer.alloc(32),
+          }
+        : null,
+  );
 
   async function call(
     method: string,
@@ -85,6 +103,7 @@ function row(id: string, createdBy: string): PublicClipRow {
   return {
     id,
     createdBy,
+    isPrivate: false,
     itemId: "item",
     mediaFileId: null,
     startMs: 0,
@@ -209,5 +228,30 @@ describe("an administrator's changes", () => {
         })
       ).error,
     ).toMatchObject({ statusCode: 404 });
+  });
+});
+
+describe("shared clip privacy", () => {
+  const hidden = { ...row(CLIP, "maker"), isPrivate: true };
+  it.each([
+    "/share/clips/:clipId",
+    "/share/clips/:clipId/video.mp4",
+    "/share/clips/:clipId/poster.jpg",
+  ])("returns the same 404 as a missing clip at %s", async (path) => {
+    for (const viewer of [undefined, "other-admin"]) {
+      const { call } = setup([hidden], viewer);
+      const result = await call("GET", path, { params: { clipId: CLIP } });
+      expect(result.error).toMatchObject({
+        statusCode: 404,
+        code: "CLIP_NOT_FOUND",
+      });
+    }
+  });
+  it("resolves the maker's session on a shared URL", async () => {
+    const { call } = setup([hidden], "maker");
+    expect(
+      (await call("GET", "/share/clips/:clipId", { params: { clipId: CLIP } }))
+        .body,
+    ).toMatchObject({ data: { isPrivate: true } });
   });
 });

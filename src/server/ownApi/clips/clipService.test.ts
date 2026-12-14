@@ -220,6 +220,7 @@ function service(overrides: Partial<ClipServiceOptions> = {}) {
 }
 
 const request = {
+  isPrivate: false,
   userId: VIEWER,
   sessionId: SESSION,
   startMs: 10_000,
@@ -355,6 +356,7 @@ describe("encoding clips", () => {
       "clip-bytes",
     );
     expect(existsSync(clips.filesOf(clip.id).poster)).toBe(true);
+    await clips.stop();
     // Only the finished files are left; the work folder is gone.
     expect(readdirSync(storageDir).sort()).toEqual(
       [`${clip.id}.jpg`, `${clip.id}.mp4`].sort(),
@@ -362,7 +364,6 @@ describe("encoding clips", () => {
     expect(seen[1]?.[0]).toContain("Dialogue: 1,0:00:01.00,0:00:02.00");
     expect(seen[1]?.[0]?.match(/}Merhaba/g)).toHaveLength(2);
     expect(releases.sort()).toEqual(["picture", "sound"]);
-    await clips.stop();
   });
 
   it("says why a clip did not come out, and leaves no files", async () => {
@@ -417,20 +418,20 @@ describe("encoding clips", () => {
     const clips = service();
     const made = await clips.request(request);
     writeFileSync(clips.filesOf(made.id).video, "clip");
-    expect(await clips.setLifetime(made.id, "never")).toBe(true);
+    expect(await clips.setLifetime(made.id, "never", VIEWER)).toBe(true);
     expect(repository.rows.get(made.id)?.expiresAt).toBeNull();
-    expect(await clips.setLifetime(made.id, "30d")).toBe(true);
+    expect(await clips.setLifetime(made.id, "30d", VIEWER)).toBe(true);
     const days =
       (repository.rows.get(made.id)!.expiresAt!.getTime() - Date.now()) /
       86_400_000;
     expect(days).toBeGreaterThan(29.99);
-    expect((await clips.storage()).capBytes).toBeGreaterThan(0);
+    expect((await clips.storage(VIEWER)).capBytes).toBeGreaterThan(0);
 
-    expect(await clips.removeAny(made.id)).toBe(true);
+    expect(await clips.removeAny(made.id, VIEWER)).toBe(true);
     expect(repository.rows.has(made.id)).toBe(false);
     expect(existsSync(clips.filesOf(made.id).video)).toBe(false);
-    expect(await clips.removeAny(made.id)).toBe(false);
-    expect(await clips.setLifetime(made.id, "7d")).toBe(false);
+    expect(await clips.removeAny(made.id, VIEWER)).toBe(false);
+    expect(await clips.setLifetime(made.id, "7d", VIEWER)).toBe(false);
   });
 
   it("removes a clip whose link ran out, files and all", async () => {

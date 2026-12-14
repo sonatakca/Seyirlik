@@ -2449,7 +2449,7 @@ export async function createNativeRuntime({
     ...createAlertRoutes(alerts),
     ...createImageRoutes({ images, imageStorage, catalogue }),
     ...createShareRoutes(shareCards),
-    ...createClipRoutes(clips, clipRepository),
+    ...createClipRoutes(clips, clipRepository, resolveSession),
     ...createBookRoutes({
       catalogue,
       mediaRoot,

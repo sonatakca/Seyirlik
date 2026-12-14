@@ -1,5 +1,9 @@
 import { OWN_API_V1_BASE_PATH, OwnApiError } from "../ownApiHandler";
-import type { RouteDefinition } from "../api/router";
+import type {
+  RouteDefinition,
+  RouteContext,
+  RouteSessionResolver,
+} from "../api/router";
 import { serveFile } from "../api/fileDelivery";
 import { sendCreated, sendData, sendNoContent } from "../api/envelope";
 import {
@@ -24,11 +28,8 @@ const MAX_TIME_MS = 2 * 86_400_000;
 // the same ceiling as playback.
 const MAX_STREAM_INDEX = 100_000;
 
-/**
- * Short, because a clip its maker deletes should stop playing soon after,
- * including from Cloudflare's cache in front of the home server.
- */
-const CLIP_MEDIA_CACHE = "public, max-age=300";
+// Even shared clips can be made private later. Recheck every request.
+const CLIP_MEDIA_CACHE = "private, no-store";
 
 function clipNotFound(): OwnApiError {
   return new OwnApiError("CLIP_NOT_FOUND", "The clip could not be found.", 404);
@@ -81,6 +82,7 @@ export function toClipDto(clip: PublicClipRow) {
   const ready = clip.status === "ready";
   return {
     id: clip.id,
+    isPrivate: clip.isPrivate,
     status: clip.status,
     progress: ready ? 1 : clip.progress,
     failure: clip.status === "failed" ? clip.failure : null,
@@ -117,19 +119,12 @@ export function toClipDto(clip: PublicClipRow) {
 
 export type ClipDto = ReturnType<typeof toClipDto>;
 
-/**
- * Clips: cut by a signed-in viewer from what they are watching, and watched by
- * anyone holding the link.
- *
- * The `/share/clips` routes are public for the same reason the title previews
- * are: the people a clip is sent to — and the crawlers that draw its preview —
- * have no account. They answer only for a clip's id, a random UUID that is in
- * a link only because its maker shared it, and say only what the clip page
- * shows: the clip, the title's name, and the maker's display name.
- */
+/** Public links accept anonymous viewers. Private clips require the maker
+ * or the site owner, including on the poster and every video range request. */
 export function createClipRoutes(
   service: ClipService,
   repository: Pick<ClipRepository, "getPublic" | "listPublic">,
+  resolveSession: RouteSessionResolver,
 ): RouteDefinition[] {
   const lifetimeOf = (value: unknown): ClipLifetime => {
     if (!CLIP_LIFETIMES.includes(value as ClipLifetime)) {
@@ -138,9 +133,18 @@ export function createClipRoutes(
     return value as ClipLifetime;
   };
 
-  async function readyClip(rawId: string | undefined) {
-    const clip = await repository.getPublic(requireUuid(rawId, "clipId"));
-    if (!clip || clip.status !== "ready") throw clipNotFound();
+  async function sharedClip(context: RouteContext) {
+    context.response.setHeader("Cache-Control", CLIP_MEDIA_CACHE);
+    const id = requireUuid(context.params.clipId, "clipId");
+    const viewer = await resolveSession(context.request);
+    const clip = await repository.getPublic(id, viewer?.userId);
+    if (!clip) throw clipNotFound();
+    return clip;
+  }
+
+  async function readyClip(context: RouteContext) {
+    const clip = await sharedClip(context);
+    if (clip.status !== "ready") throw clipNotFound();
     return clip;
   }
 
@@ -199,6 +203,7 @@ export function createClipRoutes(
 
         const clip = await service.request({
           userId: principal.userId,
+          isPrivate: false,
           sessionId,
           startMs,
           endMs,
@@ -208,7 +213,7 @@ export function createClipRoutes(
           lifetime: (rawLifetime as ClipLifetime | undefined) ?? null,
           isAdministrator: principal.isAdministrator,
         });
-        const created = await repository.getPublic(clip.id);
+        const created = await repository.getPublic(clip.id, principal.userId);
         if (!created) throw clipNotFound();
         sendCreated(
           context.response,
@@ -240,9 +245,10 @@ export function createClipRoutes(
       path: "/admin/clips",
       access: "admin",
       handle: async (context) => {
+        const viewerId = context.requirePrincipal().userId;
         const [clips, storage] = await Promise.all([
-          repository.listPublic({}),
-          service.storage(),
+          repository.listPublic({ viewerId }),
+          service.storage(viewerId),
         ]);
         context.response.setHeader("Cache-Control", "private, no-store");
         sendData(context.response, context.requestId, {
@@ -260,11 +266,15 @@ export function createClipRoutes(
       handle: async (context) => {
         const clipId = requireUuid(context.params.clipId, "clipId");
         const body = asObjectBody(await context.readJson(1024), ["lifetime"]);
+        const viewerId = context.requirePrincipal().userId;
         const changed = await service.setLifetime(
           clipId,
           lifetimeOf(body.lifetime),
+          viewerId,
         );
-        const clip = changed ? await repository.getPublic(clipId) : null;
+        const clip = changed
+          ? await repository.getPublic(clipId, viewerId)
+          : null;
         if (!clip) throw clipNotFound();
         sendData(context.response, context.requestId, toClipDto(clip));
       },
@@ -277,6 +287,7 @@ export function createClipRoutes(
       handle: async (context) => {
         const removed = await service.removeAny(
           requireUuid(context.params.clipId, "clipId"),
+          context.requirePrincipal().userId,
         );
         if (!removed) throw clipNotFound();
         sendNoContent(context.response);
@@ -292,6 +303,7 @@ export function createClipRoutes(
         const principal = context.requirePrincipal();
         const clip = await repository.getPublic(
           requireUuid(context.params.clipId, "clipId"),
+          principal.userId,
         );
         if (!clip || clip.createdBy !== principal.userId) throw clipNotFound();
         context.response.setHeader("Cache-Control", "private, no-store");
@@ -319,15 +331,7 @@ export function createClipRoutes(
       path: "/share/clips/:clipId",
       access: "public",
       handle: async (context) => {
-        const clip = await repository.getPublic(
-          requireUuid(context.params.clipId, "clipId"),
-        );
-        if (!clip) throw clipNotFound();
-        // A clip still encoding changes; a finished one does not, briefly.
-        context.response.setHeader(
-          "Cache-Control",
-          clip.status === "ready" ? "public, max-age=60" : "no-store",
-        );
+        const clip = await sharedClip(context);
         sendData(context.response, context.requestId, toClipDto(clip));
       },
     },
@@ -338,7 +342,7 @@ export function createClipRoutes(
       access: "public",
       skipCsrf: true,
       handle: async (context) => {
-        const clip = await readyClip(context.params.clipId);
+        const clip = await readyClip(context);
         if (context.url.searchParams.get("download") === "1") {
           context.response.setHeader(
             "Content-Disposition",
@@ -361,7 +365,7 @@ export function createClipRoutes(
       access: "public",
       skipCsrf: true,
       handle: async (context) => {
-        const clip = await readyClip(context.params.clipId);
+        const clip = await readyClip(context);
         await serveFile(
           context.response,
           service.filesOf(clip.id).poster,

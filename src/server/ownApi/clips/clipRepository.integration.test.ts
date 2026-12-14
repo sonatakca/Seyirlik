@@ -24,6 +24,7 @@ const databaseUrl = process.env.SEYIRLIK_TEST_DATABASE_URL;
     overrides: Partial<Parameters<typeof repository.create>[0]> = {},
   ) => ({
     id: randomUUID(),
+    isPrivate: false,
     createdBy: maker,
     itemId: episode,
     mediaFileId: file,
@@ -178,11 +179,58 @@ const databaseUrl = process.env.SEYIRLIK_TEST_DATABASE_URL;
     expect(all.map((clip) => clip.id)).toEqual(expect.arrayContaining(mine));
     expect(all[0]?.sharedBy).toBeTruthy();
 
-    expect(await repository.setExpiry(ran.id, null)).toBe(true);
+    expect(await repository.setExpiry(ran.id, null, friend)).toBe(true);
     expect((await repository.getPublic(ran.id))?.expiresAt).toBeNull();
-    expect(await repository.deleteAny(ran.id)).toBe(true);
-    expect(await repository.deleteAny(ran.id)).toBe(false);
-    expect(await repository.setExpiry(ran.id, null)).toBe(false);
+    expect(await repository.deleteAny(ran.id, friend)).toBe(true);
+    expect(await repository.deleteAny(ran.id, friend)).toBe(false);
+    expect(await repository.setExpiry(ran.id, null, friend)).toBe(false);
+  });
+
+  it("restricts private reads, storage, and admin writes to the maker and pinned owner", async () => {
+    const owner = randomUUID();
+    await pool.query(
+      `INSERT INTO native_users (id,normalized_username,display_name,password_hash,is_administrator) VALUES ($1,'owner','Owner','$argon2id$x',true)`,
+      [owner],
+    );
+    await pool.query(
+      "UPDATE native_users SET is_administrator=true WHERE id=$1",
+      [friend],
+    );
+    const clip = await repository.create(newClip({ isPrivate: true }));
+    expect(clip.isPrivate).toBe(true);
+    expect(await repository.getPublic(clip.id, owner)).toBeNull();
+    await pool.query("INSERT INTO clip_site_owner(user_id) VALUES ($1)", [
+      owner,
+    ]);
+    await pool.query(
+      "UPDATE native_users SET normalized_username='renamed' WHERE id=$1",
+      [owner],
+    );
+    expect(await repository.getPublic(clip.id)).toBeNull();
+    expect(await repository.getPublic(clip.id, friend)).toBeNull();
+    expect(
+      await repository.listPublic({ viewerId: friend }),
+    ).not.toContainEqual(expect.objectContaining({ id: clip.id }));
+    for (const viewerId of [maker, owner]) {
+      expect(await repository.getPublic(clip.id, viewerId)).toMatchObject({
+        isPrivate: true,
+      });
+      expect(await repository.listPublic({ viewerId })).toContainEqual(
+        expect.objectContaining({ id: clip.id }),
+      );
+    }
+    await repository.markReady(clip.id, {
+      sizeBytes: 777,
+      width: 1280,
+      height: 720,
+    });
+    expect(await repository.totalStoredBytes(owner)).toBe(
+      (await repository.totalStoredBytes(friend)) + 777,
+    );
+    expect(await repository.setExpiry(clip.id, null, friend)).toBe(false);
+    expect(await repository.deleteAny(clip.id, friend)).toBe(false);
+    expect(await repository.setExpiry(clip.id, null, owner)).toBe(true);
+    expect(await repository.deleteAny(clip.id, owner)).toBe(true);
   });
 
   it("keeps a finished clip when its file leaves the catalogue", async () => {

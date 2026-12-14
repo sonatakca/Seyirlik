@@ -356,7 +356,7 @@ export default async function sharePreviewHandler(
   // A miss is kept briefer still, so a server that was down recovers fast.
   response.setHeader(
     "Cache-Control",
-    card
+    clipId ? "private, no-store" : card
       ? "public, max-age=0, s-maxage=300, stale-while-revalidate=3600"
       : "public, max-age=0, s-maxage=30",
   );
