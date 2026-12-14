@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Check, Clapperboard, Download, Link2, Trash2 } from "lucide-react";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { LoadingRing } from "../components/LoadingRing";
@@ -47,7 +47,8 @@ const POLL_MS = 3000;
 export default function ClipsPage() {
   const { t } = useLanguage();
   const admin = isAdministrator();
-  const [scope, setScope] = useState<Scope>("mine");
+  const [params, setParams] = useSearchParams();
+  const scope: Scope = admin && params.get("scope") === "all" ? "all" : "mine";
   const [clips, setClips] = useState<ClipDto[] | null>(null);
   const [storage, setStorage] = useState<ClipStorage | null>(null);
   const [error, setError] = useState<{ reason: unknown } | null>(null);
@@ -132,7 +133,9 @@ export default function ClipsPage() {
                     if (value === scope) return;
                     setClips(null);
                     setStorage(null);
-                    setScope(value);
+                    setParams(value === "all" ? { scope: "all" } : {}, {
+                      replace: true,
+                    });
                   }}
                   className={`h-8 rounded-full px-3.5 text-[0.8125rem] font-bold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
                     scope === value
@@ -251,6 +254,7 @@ function ClipCard({
     <li className="flex flex-col overflow-hidden rounded-3xl border border-white/10 bg-white/[0.045]">
       <Link
         to={`/clip/${encodeURIComponent(clip.id)}`}
+        state={{ clipScope: asAdmin ? "all" : "mine" }}
         className="relative block aspect-video bg-black focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
       >
         {clip.poster ? (

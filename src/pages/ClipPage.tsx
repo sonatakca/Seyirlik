@@ -1,23 +1,25 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import { Check, Download, Link2, Play, Trash2 } from "lucide-react";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
+import { ArrowLeft, Check, Download, Link2, Play, Trash2 } from "lucide-react";
 import { OwnApiClientError } from "../api/ownApi/client";
 import { NavbarWordmark } from "../components/NavbarWordmark";
 import { LoadingRing } from "../components/LoadingRing";
 import { formatTime } from "../components/player/PlayerControls";
 import { useLanguage } from "../i18n/LanguageContext";
 import type { TranslationKey } from "../i18n/translations";
-import { isAuthenticated } from "../lib/authStorage";
+import { isAdministrator, isAuthenticated } from "../lib/authStorage";
 import {
   clipExpiryLine,
   clipMediaUrl,
   clipShareUrl,
   clipTitleLine,
+  deleteAnyClip,
   deleteClip,
   getOwnClip,
   getSharedClip,
   type ClipDto,
 } from "../lib/clipsApi";
+import { getShareCardImage } from "../lib/mediaApi";
 import { SEO_ROBOTS } from "../lib/seo";
 import { setPageTitle } from "../lib/pageTitle";
 import { LOGIN_NEXT_PARAM } from "../lib/loginRedirect";
@@ -65,19 +67,46 @@ function TitlePosition({ clip }: { clip: ClipDto }) {
   );
 }
 
-/**
- * A shared clip, as anyone holding its link sees it: the scene, who sent it,
- * and what it is from. Needs no account; the maker also gets to delete it.
- */
+function ClipCover({ itemId }: { itemId: string }) {
+  const [src, setSrc] = useState<string>();
+  useEffect(() => {
+    let active = true;
+    void getShareCardImage(itemId).then((image) => {
+      if (active) setSrc(image?.src);
+    });
+    return () => {
+      active = false;
+    };
+  }, [itemId]);
+
+  return src ? (
+    <img
+      src={src}
+      alt=""
+      onError={() => setSrc(undefined)}
+      className="aspect-[2/3] w-20 shrink-0 self-start rounded-xl object-cover ring-1 ring-white/10 sm:w-28 lg:w-32"
+    />
+  ) : null;
+}
+
 export default function ClipPage() {
   const { clipId = "" } = useParams<{ clipId: string }>();
+  return <ClipViewer key={clipId} clipId={clipId} />;
+}
+
+function ClipViewer({ clipId }: { clipId: string }) {
   const { t, language } = useLanguage();
   const navigate = useNavigate();
   const [state, setState] = useState<PageState>({ status: "loading" });
   const [isOwner, setIsOwner] = useState(false);
   const [copied, setCopied] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteFailed, setDeleteFailed] = useState(false);
   const signedIn = isAuthenticated();
+  const admin = signedIn && isAdministrator();
+  const location = useLocation();
+  const allClips = admin && location.state?.clipScope === "all";
+  const library = allClips ? "/clips?scope=all" : "/clips";
 
   const clip = state.status === "found" ? state.clip : null;
   const pending =
@@ -113,7 +142,7 @@ export default function ClipPage() {
 
   // Only its maker can open the private view, so it answering says whose it is.
   useEffect(() => {
-    if (!signedIn) return;
+    if (!signedIn || admin) return;
     let cancelled = false;
     getOwnClip(clipId).then(
       () => !cancelled && setIsOwner(true),
@@ -122,7 +151,7 @@ export default function ClipPage() {
     return () => {
       cancelled = true;
     };
-  }, [clipId, signedIn]);
+  }, [clipId, signedIn, admin]);
 
   useEffect(() => {
     if (!copied) return undefined;
@@ -183,10 +212,10 @@ export default function ClipPage() {
     const initial = clip.sharedBy.trim().charAt(0).toLocaleUpperCase() || "?";
     content = (
       <article className="space-y-6">
-        <div className="relative overflow-hidden rounded-2xl bg-black shadow-[0_24px_90px_rgba(0,0,0,0.72)]">
+        <div className="relative overflow-hidden bg-black">
           {clip.video ? (
             <video
-              className="aspect-video w-full bg-black"
+              className="block h-auto w-full bg-black object-contain"
               src={clipMediaUrl(clip.video.path)}
               poster={clip.poster ? clipMediaUrl(clip.poster.path) : undefined}
               controls
@@ -220,50 +249,50 @@ export default function ClipPage() {
           )}
         </div>
 
-        <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_17rem]">
-          <div className="min-w-0 space-y-4">
-            {clip.caption ? (
-              <h1 className="text-2xl font-black leading-tight sm:text-3xl">
-                {clip.caption}
-              </h1>
-            ) : null}
-            <p className="flex items-center gap-3">
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-base font-black text-black">
-                {initial}
-              </span>
-              <span className="min-w-0">
-                <span className="block truncate text-sm font-bold">
-                  {t("clips.sharedBy").replace("{name}", clip.sharedBy)}
+        <div className="mx-auto grid w-full max-w-[1600px] gap-6 px-4 sm:px-6 md:grid-cols-[minmax(0,1fr)_17rem] lg:px-8">
+          <div className="flex min-w-0 gap-4 sm:gap-6">
+            <ClipCover itemId={clip.title.itemId} />
+            <div className="min-w-0 flex-1 space-y-3 [overflow-wrap:anywhere]">
+              {clip.caption ? (
+                <h1 className="text-2xl font-black leading-tight sm:text-3xl">
+                  {clip.caption}
+                </h1>
+              ) : null}
+              <p className="flex items-center gap-3">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-base font-black text-black">
+                  {initial}
                 </span>
-                <span className="block text-xs font-semibold text-white/50">
-                  {sharedOn} · {clipExpiryLine(clip, language, t)}
-                </span>
-              </span>
-            </p>
-            <div className="space-y-3 rounded-2xl border border-white/10 bg-white/[0.04] p-4">
-              <p className="text-xs font-bold uppercase tracking-wide text-white/45">
-                {t("clips.from")}
-              </p>
-              <p className="text-lg font-black leading-snug">
-                {clipTitleLine(clip)}
-                {clip.title.seriesName ? (
-                  <span className="block text-sm font-semibold text-white/60">
-                    {clip.title.name}
+                <span className="min-w-0">
+                  <span className="block truncate text-sm font-bold">
+                    {t("clips.sharedBy").replace("{name}", clip.sharedBy)}
                   </span>
-                ) : null}
-              </p>
-              <p className="text-sm font-bold tabular-nums text-white/75">
-                {formatTime(clip.startMs / 1000)}
-                <span className="px-1.5 text-white/40">–</span>
-                {formatTime(clip.endMs / 1000)}
-                <span className="pl-2 text-white/45">
-                  {t("clips.seconds").replace(
-                    "{count}",
-                    String(Math.round(clip.durationMs / 1000)),
-                  )}
+                  <span className="block text-xs font-semibold text-white/50">
+                    {sharedOn} · {clipExpiryLine(clip, language, t)}
+                  </span>
                 </span>
               </p>
-              <TitlePosition clip={clip} />
+              <div className="space-y-2">
+                <p className="text-lg font-black leading-snug">
+                  {clipTitleLine(clip)}
+                  {clip.title.seriesName ? (
+                    <span className="block text-sm font-semibold text-white/60">
+                      {clip.title.name}
+                    </span>
+                  ) : null}
+                </p>
+                <p className="text-sm font-bold tabular-nums text-white/75">
+                  {formatTime(clip.startMs / 1000)}
+                  <span className="px-1.5 text-white/40">–</span>
+                  {formatTime(clip.endMs / 1000)}
+                  <span className="pl-2 text-white/45">
+                    {t("clips.seconds").replace(
+                      "{count}",
+                      String(Math.round(clip.durationMs / 1000)),
+                    )}
+                  </span>
+                </p>
+                <TitlePosition clip={clip} />
+              </div>
             </div>
           </div>
 
@@ -304,7 +333,7 @@ export default function ClipPage() {
                 {t("clips.signInToWatch")}
               </Link>
             )}
-            {isOwner ? (
+            {admin || isOwner ? (
               <button
                 type="button"
                 disabled={isDeleting}
@@ -312,9 +341,14 @@ export default function ClipPage() {
                 onClick={() => {
                   if (!window.confirm(t("clips.deleteConfirm"))) return;
                   setIsDeleting(true);
-                  deleteClip(clip.id).then(
-                    () => navigate("/", { replace: true }),
-                    () => setIsDeleting(false),
+                  setDeleteFailed(false);
+                  const remove = admin ? deleteAnyClip : deleteClip;
+                  remove(clip.id).then(
+                    () => navigate(library, { replace: true }),
+                    () => {
+                      setIsDeleting(false);
+                      setDeleteFailed(true);
+                    },
                   );
                 }}
               >
@@ -322,6 +356,11 @@ export default function ClipPage() {
                 {t("clips.delete")}
               </button>
             ) : null}
+            {deleteFailed && (
+              <p role="alert" className="text-center text-sm text-red-200">
+                {t("clips.deleteFailed")}
+              </p>
+            )}
           </div>
         </div>
       </article>
@@ -329,13 +368,27 @@ export default function ClipPage() {
   }
 
   return (
-    <main className="min-h-[100dvh] bg-[#08080a] text-white">
-      <header className="mx-auto flex max-w-5xl items-center justify-between px-5 py-5">
-        <Link to="/" aria-label="Seyirlik">
-          <NavbarWordmark className="h-8" />
+    <main className="min-h-[100dvh] bg-[#08080a] pb-20 pt-[env(safe-area-inset-top)] text-white">
+      <header className="mx-auto flex h-14 w-full max-w-[1600px] items-end justify-between px-4 pb-2 lg:h-24 lg:items-center lg:px-8 lg:pb-0">
+        <Link
+          to={signedIn ? "/home" : "/"}
+          aria-label={t("nav.brandHome")}
+          className="flex h-10 items-center lg:h-12"
+        >
+          <NavbarWordmark className="h-9 lg:h-11" />
         </Link>
+        {signedIn && (
+          <Link
+            to={library}
+            replace
+            className="inline-flex min-h-10 items-center gap-2 rounded-full bg-white/[0.08] px-4 text-sm font-bold hover:bg-white/15"
+          >
+            <ArrowLeft size={17} aria-hidden="true" />
+            {t(allClips ? "clips.libraryAll" : "clips.libraryTitle")}
+          </Link>
+        )}
       </header>
-      <div className="mx-auto max-w-5xl px-4 pb-20 sm:px-5">{content}</div>
+      {content}
     </main>
   );
 }

@@ -860,6 +860,7 @@ export const tr = {
   "clips.openPage": "Klip sayfasını aç",
   "clips.newClip": "Yeni klip",
   "clips.delete": "Klibi sil",
+  "clips.deleteFailed": "Klip silinemedi. Tekrar deneyin.",
   "clips.deleteConfirm": "Bu klip silinsin mi? Bağlantısı artık açılmaz.",
   "clips.tryAgain": "Tekrar dene",
   "clips.failedSource": "Bu yapım şu an okunamıyor, bu yüzden klip oluşturulamadı.",

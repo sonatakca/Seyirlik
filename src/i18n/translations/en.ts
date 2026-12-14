@@ -864,6 +864,7 @@ export const en = {
   "clips.openPage": "Open clip page",
   "clips.newClip": "New clip",
   "clips.delete": "Delete clip",
+  "clips.deleteFailed": "Could not delete the clip. Try again.",
   "clips.deleteConfirm": "Delete this clip? Its link will stop working.",
   "clips.tryAgain": "Try again",
   "clips.failedSource": "This title can't be read right now, so the clip couldn't be made.",
