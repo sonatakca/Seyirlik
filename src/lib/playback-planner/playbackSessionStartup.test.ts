@@ -148,6 +148,8 @@ describe("a short title FFmpeg finishes before the first poll", () => {
     readOnlyRoots.push(outputRoot);
 
     const manager = new PlaybackSessionManager({
+      // The test machine's own free space is not what these tests are about.
+      freeBytesProvider: () => Promise.resolve(null),
       hlsStartupTimeoutMs: 4_000,
       hlsStartupPollMs: 10,
       killGraceMs: 1,
@@ -211,6 +213,8 @@ describe("cleanup after a startup failure", () => {
 
     const child = fakeChild();
     const manager = new PlaybackSessionManager({
+      // The test machine's own free space is not what these tests are about.
+      freeBytesProvider: () => Promise.resolve(null),
       hlsStartupTimeoutMs: 30,
       hlsStartupPollMs: 10,
       killGraceMs: 1,

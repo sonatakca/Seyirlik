@@ -66,6 +66,7 @@ import { createArtworkRoutes } from "./metadata/artworkRoutes";
 import { createTmdbClient } from "./metadata/tmdbClient";
 import { createUserStateRepository } from "./progress/userStateRepository";
 import { createProgressRoutes } from "./progress/progressRoutes";
+import { reapPlaybackRuntime } from "./playback/playbackReaper";
 import { createPlaybackSessionStore } from "./playback/playbackSessionStore";
 import {
   PLAYBACK_RENDITION_ROUTE_BASE,
@@ -382,6 +383,12 @@ export interface CreateNativeRuntimeOptions {
    */
   preindexBooks?: boolean;
   /**
+   * End idle playback sessions and stop their FFmpeg processes. Only the
+   * process that serves playback should: it alone holds those processes, and a
+   * worker that ended a row would leave the server's FFmpeg running.
+   */
+  servesPlayback?: boolean;
+  /**
    * Where the `database` and `processing` startup phases are reported.
    *
    * Reported from in here rather than from the caller because only this
@@ -453,6 +460,7 @@ export async function createNativeRuntime({
   runWorker = true,
   heartbeat = false,
   preindexBooks = false,
+  servesPlayback = false,
   restartController,
   startup,
   subtitleProviders,
@@ -2707,19 +2715,18 @@ export async function createNativeRuntime({
   }, EXPIRED_SESSION_CLEANUP_INTERVAL_MS);
   sessionCleanupTimer.unref();
 
-  const playbackCleanupTimer = setInterval(() => {
-    void playbackSessions
-      .expireIdle(PLAYBACK_SESSION_IDLE_MS)
-      .then(async (runtimeKeys) => {
-        // Stopping the FFmpeg process is what actually frees the machine; the
-        // row is only the record of it.
-        for (const key of runtimeKeys) {
-          await sessionManager.stopSession(key).catch(() => undefined);
-        }
-      })
-      .catch(() => undefined);
-  }, 60_000);
-  playbackCleanupTimer.unref();
+  // Stopping the FFmpeg process is what actually frees the machine; the row is
+  // only the record of it. See reapPlaybackRuntime for why workers never reap.
+  const playbackCleanupTimer = servesPlayback
+    ? setInterval(() => {
+        void reapPlaybackRuntime({
+          store: playbackSessions,
+          holder: sessionManager,
+          idleMs: PLAYBACK_SESSION_IDLE_MS,
+        }).catch(() => undefined);
+      }, 60_000)
+    : null;
+  playbackCleanupTimer?.unref();
 
   syncplay.start();
 
@@ -2875,7 +2882,7 @@ export async function createNativeRuntime({
       if (machineTimer) clearInterval(machineTimer);
       if (orphanTimer) clearInterval(orphanTimer);
       clearInterval(sessionCleanupTimer);
-      clearInterval(playbackCleanupTimer);
+      if (playbackCleanupTimer) clearInterval(playbackCleanupTimer);
       syncplay.stop();
       bookPreindexing?.stop();
       bookSearch.close();
