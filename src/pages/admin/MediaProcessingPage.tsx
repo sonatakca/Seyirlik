@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { useLanguage } from "../../i18n/LanguageContext";
 import { processingDeviceLabel } from "./processingDevice";
+import { ProcessingMachines } from "./ProcessingMachines";
 import { setPageTitle } from "../../lib/pageTitle";
 import { notify } from "../../lib/notifications/notificationStore";
 import {
@@ -2784,6 +2785,9 @@ export function MediaProcessingPage() {
             />
           </div>
         </section>
+
+        {/* ---------------------------------------------------- machines */}
+        <ProcessingMachines card={CARD} label={LABEL} />
 
         {/* ------------------------------------------ storage quarantine */}
         {/*

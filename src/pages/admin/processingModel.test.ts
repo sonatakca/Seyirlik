@@ -194,6 +194,23 @@ describe("actions", () => {
    * A job the storage paused comes back on its own. Offering the button would
    * invite a click that can only fail while the volume is still missing.
    */
+  /**
+   * A job paused because its machine was freed continues when the machine is
+   * put back to work. Continuing it alone would wake an encoder that machine's
+   * next heartbeat pauses again.
+   */
+  it("does not offer resume for a job whose machine was freed", () => {
+    expect(
+      canResume(
+        job({
+          state: "paused",
+          pauseRequested: true,
+          pausedReason: "machine",
+        }),
+      ),
+    ).toBe(false);
+  });
+
   it("does not offer resume for a job the storage paused", () => {
     expect(
       canResume(
@@ -227,9 +244,10 @@ describe("why a job is held", () => {
         "storage-unavailable",
         "storage-quarantined",
         "recovery-pending",
+        "machine",
       ] as const
     ).map((reason) => pausedReasonChip(reason).labelKey);
-    expect(new Set(keys).size).toBe(4);
+    expect(new Set(keys).size).toBe(5);
   });
 
   it("reads as bad only for a quarantine, which is the only recorded fault", () => {

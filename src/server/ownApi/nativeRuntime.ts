@@ -12,7 +12,10 @@ import {
   type DatabasePool,
 } from "./database/databasePool";
 import { parseDatabaseConfig } from "./database/databaseConfig";
-import { validateMigrationsApplied } from "./database/migrationRunner";
+import {
+  readNewerMigrations,
+  validateMigrationsApplied,
+} from "./database/migrationRunner";
 import { createUserRepository } from "./users/userRepository";
 import { createSessionRepository } from "./auth/sessionRepository";
 import { createArgon2PasswordHasher } from "./auth/passwords";
@@ -63,6 +66,7 @@ import { createArtworkRoutes } from "./metadata/artworkRoutes";
 import { createTmdbClient } from "./metadata/tmdbClient";
 import { createUserStateRepository } from "./progress/userStateRepository";
 import { createProgressRoutes } from "./progress/progressRoutes";
+import { reapPlaybackRuntime } from "./playback/playbackReaper";
 import { createPlaybackSessionStore } from "./playback/playbackSessionStore";
 import {
   PLAYBACK_RENDITION_ROUTE_BASE,
@@ -282,6 +286,7 @@ import type {
 import type { PlaybackRefreshBoundary } from "./playback/playbackRefresh";
 import { createImportRepository } from "./imports/importRepository";
 import { createImportService } from "./imports/importService";
+import { createImportSpaceCheck } from "./imports/importSpace";
 import { ownedFolderForItem } from "./imports/importFolder";
 import { createImportOperations } from "./imports/importOperations";
 import { createNodeReadFileSystem } from "./imports/importFileSystem";
@@ -306,6 +311,7 @@ import { createBackupRepository } from "./system/backupRepository";
 import type { RestartController } from "../restartController";
 import type { StartupPhaseReporter } from "../startup/startupCoordinator";
 import type { PlaybackSessionManager } from "../../lib/playback-planner/playbackSessionManager";
+import { localProcessingPaths } from "./pool/portablePaths";
 import {
   createMachineRegistry,
   createMachineRoutes,
@@ -378,6 +384,12 @@ export interface CreateNativeRuntimeOptions {
    */
   preindexBooks?: boolean;
   /**
+   * End idle playback sessions and stop their FFmpeg processes. Only the
+   * process that serves playback should: it alone holds those processes, and a
+   * worker that ended a row would leave the server's FFmpeg running.
+   */
+  servesPlayback?: boolean;
+  /**
    * Where the `database` and `processing` startup phases are reported.
    *
    * Reported from in here rather than from the caller because only this
@@ -449,6 +461,7 @@ export async function createNativeRuntime({
   runWorker = true,
   heartbeat = false,
   preindexBooks = false,
+  servesPlayback = false,
   restartController,
   startup,
   subtitleProviders,
@@ -532,6 +545,21 @@ export async function createNativeRuntime({
   );
   const inPool = Boolean(environment.SEYIRLIK_WORKER_CAPABILITIES?.trim());
   const workerName = environment.SEYIRLIK_WORKER_NAME?.trim() || hostname();
+  /*
+   * A pool worker older than the schema stays out of the queue: no recovery,
+   * no claims, until the release hand-off brings it a release that knows the
+   * newer migrations (`readNewerMigrations`). Its row says it is not
+   * accepting, so no other machine waits for it.
+   */
+  const newerMigrations =
+    runWorker && inPool ? await readNewerMigrations(pool) : [];
+  const staleRelease = newerMigrations.length > 0;
+  if (staleRelease) {
+    console.warn(
+      `[Seyirlik] This release is older than the database (${newerMigrations.join(", ")} unknown here). ` +
+        "It will not take or recover work until a newer release is current.",
+    );
+  }
   /*
    * A bridge (`releaseBridge.ts`) runs beside a worker that still holds an
    * encode. That worker owns everything a role owns; the bridge only claims
@@ -1239,7 +1267,7 @@ export async function createNativeRuntime({
 
   // Same ownership rule: the process that will run the work is the one that
   // decides what to do with work the last run left behind.
-  if (processingWorker) {
+  if (processingWorker && !staleRelease) {
     await sweepAbandonedScratch().catch((error) => {
       // Never fatal: scratch that is not released is wasted space, while a
       // worker that will not start is a library that does not process at all.
@@ -1317,6 +1345,12 @@ export async function createNativeRuntime({
           ffmpegPath ?? environment.SEYIRLIK_FFMPEG_PATH ?? "ffmpeg",
         ),
         storageGuard,
+        /*
+         * In a pool the machine that queues a title is often not the one that
+         * encodes it, so its own disk says nothing about whether the encode
+         * fits. The runner checks the space of the machine that claims it.
+         */
+        processingElsewhere: inPool,
         registry: renditionRegistry,
         originalLanguageFor,
       })
@@ -1956,6 +1990,27 @@ export async function createNativeRuntime({
     environment.SEYIRLIK_MEDIA_CONCURRENCY,
   );
   const workerRank = parseWorkerRank(environment.SEYIRLIK_WORKER_RANK);
+  /*
+   * A processing job names its source and its publish folder as absolute
+   * paths under the media root of the machine that queued it. A pool machine
+   * may mount the library elsewhere (the Mac), so it re-roots both from the
+   * job's portable relative path before encoding.
+   */
+  const onThisMachine = <R extends { run(input: never): unknown }>(
+    runner: R,
+  ): R =>
+    inPool
+      ? ({
+          ...runner,
+          run: (input: Parameters<R["run"]>[0]) =>
+            runner.run(
+              localProcessingPaths(
+                input as unknown as Parameters<typeof localProcessingPaths>[0],
+                mediaRoot,
+              ) as never,
+            ),
+        } as R)
+      : runner;
   const worker = createWorker({
     queue,
     /*
@@ -2010,46 +2065,48 @@ export async function createNativeRuntime({
          * consumer of that volume with no opinion about whether it was there.
          */
         storageGuard,
-        processingRunner: createProcessingJobRunner({
-          // How the processing page names this machine beside its encoder.
-          workerName,
-          ...(driveUploads ? { driveUploads } : {}),
-          ...(publicationCache ? { publicationCache } : {}),
-          store: processingJobs,
-          paths: renditionPaths,
-          registry: renditionRegistry,
-          mediaRoot,
-          // Polls rather than reading the cached flag: an encode can fail
-          // within the same second the volume goes, before the watchdog's
-          // next tick.
-          storageAvailableFn: () => storageWatchdog.poll(),
-          // Which volume, so the failure reads "Expansion became unavailable"
-          // rather than leaving an operator to work out which drive is missing.
-          missingRootsFn: () => storageWatchdog.missingRoots,
-          /*
-           * The runner refuses to start against a guarded volume and reports
-           * every classified failure back into it. Both directions matter: the
-           * first is what stops a queued backlog being thrown at a failing
-           * drive one title at a time, and the second is what turns the first
-           * `EIO` into a fact that outlives the process that saw it.
-           */
-          storageGuard,
-          /*
-           * The same probe the guard uses. A job that claimed its workspace on
-           * a particular volume is held to that volume on every later attempt,
-           * which is what makes recovery safe after a restart that happened
-           * while the disk was absent.
-           */
-          ...(volumeIdentityProbe
-            ? { scratchIdentityProbe: volumeIdentityProbe }
-            : {}),
-          ...(ffmpegPath ? { ffmpegPath } : {}),
-          ...(ffprobePath ? { ffprobePath } : {}),
-          ...(softwareTranscodeThreads === undefined
-            ? {}
-            : { softwareThreads: softwareTranscodeThreads }),
-          originalLanguageFor,
-        }),
+        processingRunner: onThisMachine(
+          createProcessingJobRunner({
+            // How the processing page names this machine beside its encoder.
+            workerName,
+            ...(driveUploads ? { driveUploads } : {}),
+            ...(publicationCache ? { publicationCache } : {}),
+            store: processingJobs,
+            paths: renditionPaths,
+            registry: renditionRegistry,
+            mediaRoot,
+            // Polls rather than reading the cached flag: an encode can fail
+            // within the same second the volume goes, before the watchdog's
+            // next tick.
+            storageAvailableFn: () => storageWatchdog.poll(),
+            // Which volume, so the failure reads "Expansion became unavailable"
+            // rather than leaving an operator to work out which drive is missing.
+            missingRootsFn: () => storageWatchdog.missingRoots,
+            /*
+             * The runner refuses to start against a guarded volume and reports
+             * every classified failure back into it. Both directions matter: the
+             * first is what stops a queued backlog being thrown at a failing
+             * drive one title at a time, and the second is what turns the first
+             * `EIO` into a fact that outlives the process that saw it.
+             */
+            storageGuard,
+            /*
+             * The same probe the guard uses. A job that claimed its workspace on
+             * a particular volume is held to that volume on every later attempt,
+             * which is what makes recovery safe after a restart that happened
+             * while the disk was absent.
+             */
+            ...(volumeIdentityProbe
+              ? { scratchIdentityProbe: volumeIdentityProbe }
+              : {}),
+            ...(ffmpegPath ? { ffmpegPath } : {}),
+            ...(ffprobePath ? { ffprobePath } : {}),
+            ...(softwareTranscodeThreads === undefined
+              ? {}
+              : { softwareThreads: softwareTranscodeThreads }),
+            originalLanguageFor,
+          }),
+        ),
         scanStore,
         catalogue,
         fileSystem: createNodeScannerFileSystem(mediaRoot),
@@ -2123,6 +2180,14 @@ export async function createNativeRuntime({
       ...(importing
         ? createImportJobHandlers(importing.service, importing.repository, {
             machine: workerName,
+            ...(importConfig
+              ? {
+                  checkSpace: createImportSpaceCheck({
+                    volumePath: importConfig.spaceRoot,
+                    reserveBytes: importConfig.reserveGB * 1024 ** 3,
+                  }),
+                }
+              : {}),
             ...(handOffFinishedDownloads
               ? { handOff: handOffFinishedDownloads }
               : {}),
@@ -2144,7 +2209,7 @@ export async function createNativeRuntime({
     },
     logger: console,
   });
-  if (runWorker) worker.start();
+  if (runWorker && !staleRelease) worker.start();
   libraryChanges.start(libraryWorker);
 
   /*
@@ -2183,13 +2248,25 @@ export async function createNativeRuntime({
         ? Math.max(0, mediaConcurrency - mediaHeld)
         : null,
       // A machine whose storage is held must not be waited for.
-      accepting: storageGuard.mayStartWork(),
+      accepting: !staleRelease && storageGuard.mayStartWork(),
       sabnzbdUrl: downloadsWorker ? (sabnzbdConfig?.baseUrl ?? null) : null,
     };
   };
   const machineHeartbeat = async (starting = false) => {
     try {
-      await machineRegistry.heartbeat(await describeMachine(), { starting });
+      const { enabled } = await machineRegistry.heartbeat(
+        await describeMachine(),
+        { starting },
+      );
+      /*
+       * Freed from the processing page. The queue already refuses this
+       * machine new work; what is left is an encode it claimed in the instant
+       * before, which this pauses. Repeated every beat because it costs one
+       * statement that changes nothing once done.
+       */
+      if (!enabled && processingWorker) {
+        await processingJobs.pauseForMachine(workerName);
+      }
     } catch (error) {
       console.warn(
         "[Seyirlik] Could not record this machine in the pool:",
@@ -2548,6 +2625,7 @@ export async function createNativeRuntime({
       registry: renditionRegistry,
       originalLanguageFor,
       packageIndex,
+      machines: machineRegistry,
     }),
     ...(tmdb
       ? [
@@ -2646,19 +2724,18 @@ export async function createNativeRuntime({
   }, EXPIRED_SESSION_CLEANUP_INTERVAL_MS);
   sessionCleanupTimer.unref();
 
-  const playbackCleanupTimer = setInterval(() => {
-    void playbackSessions
-      .expireIdle(PLAYBACK_SESSION_IDLE_MS)
-      .then(async (runtimeKeys) => {
-        // Stopping the FFmpeg process is what actually frees the machine; the
-        // row is only the record of it.
-        for (const key of runtimeKeys) {
-          await sessionManager.stopSession(key).catch(() => undefined);
-        }
-      })
-      .catch(() => undefined);
-  }, 60_000);
-  playbackCleanupTimer.unref();
+  // Stopping the FFmpeg process is what actually frees the machine; the row is
+  // only the record of it. See reapPlaybackRuntime for why workers never reap.
+  const playbackCleanupTimer = servesPlayback
+    ? setInterval(() => {
+        void reapPlaybackRuntime({
+          store: playbackSessions,
+          holder: sessionManager,
+          idleMs: PLAYBACK_SESSION_IDLE_MS,
+        }).catch(() => undefined);
+      }, 60_000)
+    : null;
+  playbackCleanupTimer?.unref();
 
   syncplay.start();
 
@@ -2814,7 +2891,7 @@ export async function createNativeRuntime({
       if (machineTimer) clearInterval(machineTimer);
       if (orphanTimer) clearInterval(orphanTimer);
       clearInterval(sessionCleanupTimer);
-      clearInterval(playbackCleanupTimer);
+      if (playbackCleanupTimer) clearInterval(playbackCleanupTimer);
       syncplay.stop();
       bookPreindexing?.stop();
       bookSearch.close();

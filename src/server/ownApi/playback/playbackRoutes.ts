@@ -1197,6 +1197,8 @@ export function createPlaybackRoutes({
         }
 
         await sessions.touch(session.id);
+        // Orders this session for the manager's low-space stops.
+        sessionManager.touchSession(runtime.sessionId);
         await serveFile(
           context.response,
           path.join(runtime.outputDir, "master.m3u8"),
@@ -1251,6 +1253,8 @@ export function createPlaybackRoutes({
         }
 
         await sessions.touch(session.id);
+        // Orders this session for the manager's low-space stops.
+        sessionManager.touchSession(runtime.sessionId);
         await serveFile(
           context.response,
           absolutePath,

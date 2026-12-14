@@ -745,6 +745,7 @@ export async function startMediaServer(
   const gate = createStartupGate({ snapshot: () => startup.snapshot() });
 
   let sessionManager: PlaybackSessionManager | undefined;
+  let orphanedSessionSweep: ReturnType<typeof setInterval> | undefined;
   let runtime: NativeRuntime | undefined;
   let resolvedMediaRoot: string | undefined;
   let closeServer: () => Promise<void> = async () => undefined;
@@ -899,6 +900,27 @@ export async function startMediaServer(
     });
 
     /*
+     * A live session that outlived its process — a crash, a killed service, a
+     * directory Windows would not let go of — is never served again but keeps
+     * its whole remux on the generated volume, which PostgreSQL shares. Swept
+     * now and hourly; only this process may, since it alone creates them.
+     */
+    const sweepOrphanedSessions = () =>
+      void sessionManager
+        ?.removeOrphanedOutput()
+        .then((removed) => {
+          if (removed.length > 0) {
+            console.info(
+              `[Seyirlik Playback Backend] Removed ${removed.length} orphaned live session director${removed.length === 1 ? "y" : "ies"}.`,
+            );
+          }
+        })
+        .catch(() => undefined);
+    sweepOrphanedSessions();
+    orphanedSessionSweep = setInterval(sweepOrphanedSessions, 60 * 60 * 1000);
+    orphanedSessionSweep.unref();
+
+    /*
      * The database and processing phases are reported from inside
      * `createNativeRuntime`, because only it knows where one ends and the other
      * begins. The retry lives out here, because only this loop knows that a
@@ -925,6 +947,8 @@ export async function startMediaServer(
       heartbeat: true,
       // And the one that answers book searches, so the one that prepares them.
       preindexBooks: true,
+      // And the one whose FFmpeg sessions viewers are watching.
+      servesPlayback: true,
       startup,
     };
 
@@ -1007,6 +1031,7 @@ export async function startMediaServer(
   const close = async (): Promise<void> => {
     startup.stop();
     await shell.closeSockets();
+    if (orphanedSessionSweep) clearInterval(orphanedSessionSweep);
     await sessionManager?.stopAllSessions();
     await runtime?.close();
     startup.finish();

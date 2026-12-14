@@ -186,3 +186,29 @@ export async function runMigrations(
     client.release();
   }
 }
+
+/**
+ * Migrations the database carries that this code does not ship: the schema
+ * belongs to a newer release.
+ *
+ * Booting beside them is allowed (see `validateMigrationsApplied`), and for a
+ * lone worker finishing its last job that is right. On a pool it is not: a
+ * release that predates the pool's rules recovers every machine's running
+ * encodes as its own and ignores which machine a job is pinned to. A worker
+ * that finds newer migrations therefore claims nothing until it runs a
+ * release that knows them.
+ */
+export async function readNewerMigrations(
+  database: Pick<Pool, "query">,
+  migrationsDirectory = DEFAULT_MIGRATIONS_DIRECTORY,
+): Promise<string[]> {
+  const shipped = new Set(
+    (await loadMigrationFiles(migrationsDirectory)).map((file) => file.version),
+  );
+  const result = await database.query<{ version: string }>(
+    "SELECT version FROM seyirlik_migrations ORDER BY version",
+  );
+  return result.rows
+    .map((row) => row.version)
+    .filter((version) => !shipped.has(version));
+}

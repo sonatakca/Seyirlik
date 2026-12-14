@@ -34,7 +34,14 @@ export type ProcessingPauseReason =
   /** The volume has an established I/O fault. Operator only. */
   | "storage-quarantined"
   /** Nothing observed how the last attempt ended. Operator, or policy, decides. */
-  | "recovery-pending";
+  | "recovery-pending"
+  /**
+   * A person freed the machine running it. Lifted by putting that machine back
+   * to work, and by nothing else: not by the storage, and not by the job's
+   * own continue press, which would only wake an encoder the machine's next
+   * heartbeat pauses again.
+   */
+  | "machine";
 
 /**
  * How hard each reason is to lift, as a total order.
@@ -61,12 +68,19 @@ export type ProcessingPauseReason =
 const PAUSE_REASON_SEVERITY: Readonly<Record<ProcessingPauseReason, number>> = {
   /** An automatic path may lift it. The only reason that is true of. */
   "storage-unavailable": 1,
+  /**
+   * A person decided this about the whole machine. Above the storage, so a
+   * remount cannot restart an encode on a machine somebody freed; below a
+   * pause on the job itself, so putting the machine back to work does not
+   * lift one a person placed on that one job.
+   */
+  machine: 2,
   /** A person decided this. The storage returning is not an answer to them. */
-  operator: 2,
+  operator: 3,
   /** Nobody watched the last attempt end. A person, or policy, must decide. */
-  "recovery-pending": 3,
+  "recovery-pending": 4,
   /** An established I/O fault. The strongest claim anything here can make. */
-  "storage-quarantined": 4,
+  "storage-quarantined": 5,
 };
 
 /**
@@ -603,6 +617,17 @@ export interface ProcessingJobStore {
     reason: ProcessingPauseReason,
     machine?: string,
   ): Promise<ProcessingJobRecord[]>;
+  /**
+   * Asks every encode running on `machine` to pause, because a person freed
+   * that machine. Returns the jobs it asked.
+   *
+   * Only `running` jobs: a queued one cannot start on a freed machine anyway,
+   * and pausing it would also stop any other machine it is later handed to.
+   * A job already holding a pause keeps its own reason. Idempotent, which is
+   * what lets the machine's heartbeat repeat it to catch a job it claimed in
+   * the instant before it was freed.
+   */
+  pauseForMachine(machine: string): Promise<string[]>;
   listActive(): Promise<ProcessingJobRecord[]>;
   /**
    * Starts a new attempt, resetting everything scoped to an attempt.
@@ -1093,6 +1118,20 @@ export function createProcessingJobStore(
         [reason, machine?.trim() || null],
       );
       return result.rows.map(toRecord);
+    },
+
+    async pauseForMachine(machine) {
+      const result = await pool.query<{ id: string }>(
+        `UPDATE processing_jobs
+            SET pause_requested = true, paused_reason = 'machine',
+                updated_at = now()
+          WHERE processed_by = $1 AND state = 'running'
+            AND pause_requested = false
+            AND cancellation_requested = false
+          RETURNING id`,
+        [machine],
+      );
+      return result.rows.map((row) => row.id);
     },
 
     async listActive() {

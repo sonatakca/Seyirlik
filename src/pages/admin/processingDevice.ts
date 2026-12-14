@@ -1,4 +1,4 @@
-import type { ProcessingJob } from "../../lib/processingApi";
+import type { PoolMachine, ProcessingJob } from "../../lib/processingApi";
 
 const ADAPTER_LABELS: Record<string, string> = {
   nvenc: "NVIDIA NVENC",
@@ -8,6 +8,11 @@ const ADAPTER_LABELS: Record<string, string> = {
   vaapi: "VA-API",
   software: "CPU",
 };
+
+/** An encoder adapter's name for people, or the raw id when this build has none. */
+export function adapterLabel(adapter: string): string {
+  return ADAPTER_LABELS[adapter] ?? adapter;
+}
 
 /**
  * Where a job is being (or was) processed: the machine, then its encoder.
@@ -28,4 +33,13 @@ export function processingDeviceLabel(
     : null;
   const parts = [job.processedBy, adapter].filter(Boolean);
   return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+/** What a pool machine is doing, in one word. Freed outranks the rest. */
+export function machineActivity(
+  machine: Pick<PoolMachine, "enabled" | "online" | "mediaSlotsFree">,
+): "freed" | "offline" | "busy" | "idle" {
+  if (!machine.enabled) return "freed";
+  if (!machine.online) return "offline";
+  return machine.mediaSlotsFree === 0 ? "busy" : "idle";
 }

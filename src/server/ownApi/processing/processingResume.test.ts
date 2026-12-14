@@ -34,7 +34,10 @@ import type {
   ProcessingPauseReason,
   ProcessingState,
 } from "./jobStore";
-import { createProcessingRoutes } from "./processingRoutes";
+import {
+  createProcessingRoutes,
+  type ProcessingRoutesOptions,
+} from "./processingRoutes";
 import { createStorageGuard } from "./storageGuard";
 import type { StorageIncidentStore } from "./storageIncidentStore";
 
@@ -324,6 +327,23 @@ function createStore(seed: ProcessingJobRecord) {
     async listActive() {
       return ACTIVE.includes(job.state) ? [{ ...job }] : [];
     },
+    async listPaused(reason: ProcessingPauseReason) {
+      return ACTIVE.includes(job.state) && job.pausedReason === reason
+        ? [{ ...job }]
+        : [];
+    },
+    async pauseForMachine(machine: string) {
+      if (
+        job.processedBy !== machine ||
+        job.state !== "running" ||
+        job.pauseRequested ||
+        job.cancellationRequested
+      )
+        return [];
+      job.pauseRequested = true;
+      job.pausedReason = "machine";
+      return [job.id];
+    },
     async findActiveForFile() {
       return ACTIVE.includes(job.state) ? { ...job } : null;
     },
@@ -395,6 +415,7 @@ async function build(
     queue?: ReturnType<typeof createQueue>;
     withSource?: boolean;
     storageGuardHealthy?: boolean;
+    machines?: ProcessingRoutesOptions["machines"];
   } = {},
 ) {
   const fixture = await library({ withSource: options.withSource !== false });
@@ -421,6 +442,7 @@ async function build(
     mediaRoot: fixture.root,
     workRoot: fixture.root,
     storageGuard: guard,
+    ...(options.machines ? { machines: options.machines } : {}),
   });
   return { routes, store, queue, fixture, guard };
 }
@@ -429,6 +451,7 @@ async function call(
   routes: ReturnType<typeof createProcessingRoutes>,
   routePath: string,
   jobId = JOB,
+  params: Record<string, string> = { jobId },
 ) {
   const route = routes.find(
     (candidate) => candidate.path === routePath && candidate.method === "POST",
@@ -462,7 +485,7 @@ async function call(
     response,
     requestId: "req",
     url: new URL(`https://seyirlik.test${routePath}`),
-    params: { jobId },
+    params,
     method: "POST",
     principal,
     requirePrincipal: () => principal,
@@ -478,6 +501,9 @@ async function call(
   return {
     error,
     statusCode: sent.statusCode,
+    data: sent.body
+      ? (JSON.parse(sent.body) as { data: Record<string, unknown> }).data
+      : null,
     job: sent.body
       ? ((JSON.parse(sent.body) as { data: { job: Record<string, unknown> } })
           .data.job ?? null)
@@ -919,5 +945,167 @@ describe("the state a resume may never leave behind", () => {
       store.job.stage === "waiting" &&
       store.job.startedAt === null;
     expect(orphaned).toBe(false);
+  });
+});
+
+// --------------------------------------------------------- machine switch
+
+/**
+ * The pool's machines as the routes see them, recording what each switch
+ * found the job doing at the moment it was thrown — which is how the order
+ * the two routes promise is observed rather than assumed.
+ */
+function fakeMachines(
+  store: { job: ProcessingJobRecord },
+  names: string[] = ["Mac", "Server"],
+) {
+  const enabled = new Map(names.map((name) => [name, true]));
+  const switches: Array<{
+    name: string;
+    enabled: boolean;
+    jobPauseRequested: boolean;
+    jobAttempt: string | null;
+  }> = [];
+  return {
+    switches,
+    enabled,
+    list: async () =>
+      names.map((name) => ({ name, enabled: enabled.get(name) })) as never,
+    setEnabled: async (name: string, value: boolean) => {
+      if (!enabled.has(name)) return false;
+      switches.push({
+        name,
+        enabled: value,
+        jobPauseRequested: store.job.pauseRequested,
+        jobAttempt: store.job.jobId,
+      });
+      enabled.set(name, value);
+      return true;
+    },
+  };
+}
+
+async function buildWithMachines(
+  seed: ProcessingJobRecord,
+  queue = createQueue(),
+) {
+  // The fake reads the store's live record, not the seed it was built from.
+  let live = seed;
+  const machines = fakeMachines({
+    get job() {
+      return live;
+    },
+  });
+  const built = await build(seed, { queue, machines });
+  live = built.store.job;
+  return { ...built, machines };
+}
+
+const switchMachine = (
+  routes: ReturnType<typeof createProcessingRoutes>,
+  name: string,
+  to: "free" | "work",
+) => call(routes, `/processing/machines/:name/${to}`, JOB, { name });
+
+describe("freeing a machine and putting it back to work", () => {
+  it("closes the machine first, then pauses the encode it is running", async () => {
+    const { routes, store, machines } = await buildWithMachines(
+      jobRecord({ state: "running", processedBy: "Mac" }),
+    );
+
+    const result = await switchMachine(routes, "Mac", "free");
+    expect(result.error).toBeUndefined();
+    expect(result.data).toMatchObject({
+      machine: "Mac",
+      enabled: false,
+      paused: 1,
+    });
+
+    // Closed while the encode was still unpaused: nothing could be claimed in
+    // between the two.
+    expect(machines.switches).toEqual([
+      expect.objectContaining({
+        name: "Mac",
+        enabled: false,
+        jobPauseRequested: false,
+      }),
+    ]);
+    expect(store.job.pauseRequested).toBe(true);
+    expect(store.job.pausedReason).toBe("machine");
+  });
+
+  it("lifts the pause and keeps the held attempt before opening the machine again", async () => {
+    const queue = createQueue([
+      {
+        id: "held-attempt",
+        status: "running",
+        dedupeKey: `processing:${FILE}`,
+        payload: { processingJobId: JOB },
+      },
+    ]);
+    const { routes, store, machines } = await buildWithMachines(
+      jobRecord({
+        jobId: "held-attempt",
+        state: "paused",
+        processedBy: "Mac",
+        pauseRequested: true,
+        pausedReason: "machine",
+      }),
+      queue,
+    );
+
+    const result = await switchMachine(routes, "Mac", "work");
+    expect(result.error).toBeUndefined();
+    expect(result.data).toMatchObject({
+      enabled: true,
+      resumed: 1,
+      unresumed: 0,
+    });
+
+    // The pause was gone, and the job still on its own attempt, by the time
+    // the machine could claim again.
+    expect(machines.switches).toEqual([
+      expect.objectContaining({
+        name: "Mac",
+        enabled: true,
+        jobPauseRequested: false,
+        jobAttempt: "held-attempt",
+      }),
+    ]);
+    // No second attempt: the suspended encoder is woken, not replaced.
+    expect(queue.liveAttemptsFor(JOB).map((row) => row.id)).toEqual([
+      "held-attempt",
+    ]);
+    // Still paused until the worker says its encoder is running again.
+    expect(store.job.state).toBe("paused");
+  });
+
+  it("leaves a job a person paused by hand exactly as it was", async () => {
+    const { routes, store, machines } = await buildWithMachines(
+      jobRecord({
+        state: "paused",
+        processedBy: "Mac",
+        pauseRequested: true,
+        pausedReason: "operator",
+      }),
+    );
+
+    const result = await switchMachine(routes, "Mac", "work");
+    expect(result.data).toMatchObject({ enabled: true, resumed: 0 });
+    expect(store.job.pauseRequested).toBe(true);
+    expect(store.job.pausedReason).toBe("operator");
+    expect(machines.enabled.get("Mac")).toBe(true);
+  });
+
+  it("refuses a machine the pool has never seen, and changes nothing", async () => {
+    const { routes, store, machines } = await buildWithMachines(
+      jobRecord({ state: "running", processedBy: "Mac" }),
+    );
+
+    const result = await switchMachine(routes, "Nobody", "free");
+    expect(result.error?.code).toBe("MACHINE_NOT_FOUND");
+    expect(result.error?.statusCode).toBe(404);
+    expect(machines.switches).toEqual([]);
+    expect(store.job.pauseRequested).toBe(false);
   });
 });

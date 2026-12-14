@@ -17,7 +17,11 @@ import {
 import { createDatabasePool } from "./ownApi/database/databasePool";
 import { parseDatabaseConfig } from "./ownApi/database/databaseConfig";
 import { validateMigrationsApplied } from "./ownApi/database/migrationRunner";
-import { LONG_JOB_TYPES, parseWorkerRole } from "./ownApi/tasks/workerRole";
+import {
+  LONG_JOB_TYPES,
+  parseWorkerCapabilities,
+  parseWorkerRole,
+} from "./ownApi/tasks/workerRole";
 import { watchReleaseHandoff } from "./releaseHandoff";
 import {
   BRIDGE_ENV,
@@ -239,7 +243,11 @@ export async function startMediaWorkerFromEnv(): Promise<() => Promise<void>> {
  * first and the schema it requires.
  */
 export async function checkWorkerRelease(): Promise<void> {
-  parseWorkerRole(process.env.SEYIRLIK_WORKER_ROLE);
+  // A capability list it cannot read stops the worker at boot; refuse here.
+  parseWorkerCapabilities(
+    process.env.SEYIRLIK_WORKER_CAPABILITIES,
+    parseWorkerRole(process.env.SEYIRLIK_WORKER_ROLE),
+  );
   const pool = createDatabasePool(parseDatabaseConfig(process.env));
   try {
     await validateMigrationsApplied(pool);

@@ -1224,6 +1224,18 @@ export const en = {
   "processing.pause": "Pause",
   "processing.resume": "Resume",
   "processing.pausedByOperator": "Paused",
+  "processing.pausedByMachine": "Machine freed",
+  "processing.machines.title": "Machines",
+  "processing.machines.description":
+    "Free a machine when you need it back. It takes no new work, and its encodes pause where they are until you switch it on again.",
+  "processing.machines.working": "Working",
+  "processing.machines.freed": "Freed",
+  "processing.machines.switch": "{name} working",
+  "processing.machines.failed": "Could not switch {name}.",
+  "processing.machines.activity.freed": "Free for you",
+  "processing.machines.activity.offline": "Off",
+  "processing.machines.activity.busy": "Encoding",
+  "processing.machines.activity.idle": "Waiting for work",
   "processing.pausedByStorage": "Waiting for the drive",
   // Named, not lumped in with "Paused". A quarantine is the storage saying it
   // failed a transfer, and a row that hides that behind the same word an

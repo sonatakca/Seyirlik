@@ -59,6 +59,11 @@ export interface MachineDescription {
 }
 
 export interface MachineRecord extends MachineDescription {
+  /**
+   * Whether a person has this machine working. False is "freed": it takes
+   * nothing new and its encodes are paused. Set only by `setEnabled`.
+   */
+  enabled: boolean;
   startedAt: Date;
   lastSeenAt: Date;
   online: boolean;
@@ -73,8 +78,13 @@ export interface MachineRegistry {
   heartbeat(
     machine: MachineDescription,
     options?: { starting?: boolean },
-  ): Promise<void>;
+  ): Promise<{ enabled: boolean }>;
   list(): Promise<MachineRecord[]>;
+  /**
+   * Puts a machine to work or frees it. False when no machine of that name
+   * has ever announced itself.
+   */
+  setEnabled(name: string, enabled: boolean): Promise<boolean>;
 }
 
 interface RawMachineRow {
@@ -89,6 +99,7 @@ interface RawMachineRow {
   media_slots_free: number | null;
   accepting: boolean;
   sabnzbd_url: string | null;
+  enabled: boolean;
   started_at: Date;
   last_seen_at: Date;
   online: boolean;
@@ -107,7 +118,11 @@ function finiteOrNull(value: number | null): number | null {
 export function createMachineRegistry(pool: DatabasePool): MachineRegistry {
   return {
     async heartbeat(machine, { starting = false } = {}) {
-      await pool.query(
+      /*
+       * `enabled` is read back rather than written: it is a person's choice,
+       * and this row is the only place the machine learns it.
+       */
+      const result = await pool.query<{ enabled: boolean }>(
         `INSERT INTO workers (
            name, capabilities, rank, platform, encoder, release,
            free_scratch_bytes, free_download_bytes, media_slots_free,
@@ -127,7 +142,8 @@ export function createMachineRegistry(pool: DatabasePool): MachineRegistry {
            accepting = EXCLUDED.accepting,
            sabnzbd_url = EXCLUDED.sabnzbd_url,
            started_at = CASE WHEN $12 THEN now() ELSE workers.started_at END,
-           last_seen_at = now()`,
+           last_seen_at = now()
+         RETURNING enabled`,
         [
           machine.name,
           [...machine.capabilities],
@@ -143,6 +159,15 @@ export function createMachineRegistry(pool: DatabasePool): MachineRegistry {
           starting,
         ],
       );
+      return { enabled: result.rows[0]?.enabled ?? true };
+    },
+
+    async setEnabled(name, enabled) {
+      const result = await pool.query(
+        `UPDATE workers SET enabled = $2 WHERE name = $1`,
+        [name, enabled],
+      );
+      return (result.rowCount ?? 0) > 0;
     },
 
     async list() {
@@ -150,7 +175,7 @@ export function createMachineRegistry(pool: DatabasePool): MachineRegistry {
         `SELECT name, capabilities, rank, platform, encoder, release,
                 free_scratch_bytes::text AS free_scratch_bytes,
                 free_download_bytes::text AS free_download_bytes,
-                media_slots_free, accepting, sabnzbd_url, started_at,
+                media_slots_free, accepting, sabnzbd_url, enabled, started_at,
                 last_seen_at,
                 last_seen_at > now() - make_interval(secs => $1) AS online
            FROM workers
@@ -171,6 +196,7 @@ export function createMachineRegistry(pool: DatabasePool): MachineRegistry {
         mediaSlotsFree: row.media_slots_free,
         accepting: row.accepting,
         sabnzbdUrl: row.sabnzbd_url,
+        enabled: row.enabled,
         startedAt: row.started_at,
         lastSeenAt: row.last_seen_at,
         online: row.online,
@@ -245,6 +271,7 @@ export function createMachineRoutes({
             freeDownloadBytes: machine.freeDownloadBytes,
             mediaSlotsFree: machine.mediaSlotsFree,
             accepting: machine.accepting,
+            enabled: machine.enabled,
             startedAt: machine.startedAt.toISOString(),
             lastSeenAt: machine.lastSeenAt.toISOString(),
           })),
