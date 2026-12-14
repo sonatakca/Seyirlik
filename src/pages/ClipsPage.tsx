@@ -177,7 +177,7 @@ export default function ClipsPage() {
               key={clip.id}
               clip={clip}
               all={scope === "all"}
-              asAdmin={admin && scope === "all"}
+              admin={admin}
               onChanged={(next) => {
                 if (scope === "all" && !admin && next.visibility !== "public")
                   drop(next.id);
@@ -199,19 +199,20 @@ export default function ClipsPage() {
 function ClipCard({
   clip,
   all,
-  asAdmin,
+  admin,
   onChanged,
   onRemoved,
 }: {
   clip: ClipDto;
   all: boolean;
-  asAdmin: boolean;
+  admin: boolean;
   onChanged: (clip: ClipDto) => void;
   onRemoved: (clipId: string) => void;
 }) {
   const { t, language } = useLanguage();
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
+  const asAdmin = admin && all;
   const ready = clip.status === "ready";
   const making = clip.status === "queued" || clip.status === "encoding";
 
@@ -286,13 +287,13 @@ function ClipCard({
         <p className="break-words text-sm font-semibold text-white/55">
           {facts.join(" · ")}
         </p>
-        <p className="text-xs font-semibold text-white/40">
+        <p className="text-xs font-semibold text-white/40 empty:hidden">
           {[
             all && clip.sharedBy,
             all && clip.video?.sizeBytes
               ? formatBytes(clip.video.sizeBytes)
               : null,
-            !asAdmin && clipExpiryLine(clip, language, t),
+            !admin && clipExpiryLine(clip, language, t),
           ]
             .filter(Boolean)
             .join(" · ")}
@@ -302,7 +303,7 @@ function ClipCard({
           onChanged={onChanged}
           disabled={busy}
         />
-        {asAdmin ? (
+        {admin ? (
           <label className="flex min-h-9 items-center justify-between gap-2 text-white/80">
             <Clock size={15} aria-hidden="true" />
             <span className="sr-only">{t("clips.lifetime")}</span>
