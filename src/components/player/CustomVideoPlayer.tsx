@@ -8,7 +8,7 @@ import {
   type PointerEvent,
 } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { Bookmark, Camera, Eye, EyeOff, Users } from "lucide-react";
+import { Bookmark, Camera, Eye, EyeOff, Scissors, Users } from "lucide-react";
 import {
   buildConfiguredHlsPlaybackSource,
   buildSubtitleStreamUrl,
@@ -171,6 +171,8 @@ import {
 import { evaluateSeamlessEligibility, type DeckId } from "./deckModel";
 import { warmQualityAtPosition } from "./warmQuality";
 import { useFrameCapture } from "./useFrameCapture";
+import { useClipMaker } from "./useClipMaker";
+import { ClipMakerPanel } from "./ClipMakerPanel";
 import { useDismissOnOutsidePointer } from "./useDismissOnOutsidePointer";
 import { useLiveTranscodingReasons } from "./useLiveTranscodingReasons";
 import { useNativeTextTracksSuppressed } from "./useNativeTextTracksSuppressed";
@@ -469,6 +471,7 @@ export function CustomVideoPlayer({
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isQueueOpen, setIsQueueOpen] = useState(false);
   const [isPartyWatchOpen, setIsPartyWatchOpen] = useState(false);
+  const [isClipMakerOpen, setIsClipMakerOpen] = useState(false);
   const [isSubtitleEditMode, setIsSubtitleEditMode] = useState(false);
   const [areControlsManuallyHidden, setAreControlsManuallyHidden] =
     useState(false);
@@ -553,6 +556,7 @@ export function CustomVideoPlayer({
     isQueueOpen ||
     isPlaybackInfoOpen ||
     isPartyWatchOpen ||
+    isClipMakerOpen ||
     (isSahne && isSahneLobbyOpen);
 
   const {
@@ -3676,6 +3680,19 @@ export function CustomVideoPlayer({
     revealPlayerChrome,
   });
 
+  const clipMaker = useClipMaker({
+    videoRef,
+    isOpen: isClipMakerOpen,
+    setIsOpen: setIsClipMakerOpen,
+    playSessionId: activeSource.playSessionId,
+    duration: progress.duration,
+    audioStreamIndex: selectedAudioStreamIndex ?? null,
+    subtitleStreamIndex:
+      selectedSubtitleStreamIndex >= 0 ? selectedSubtitleStreamIndex : null,
+    seekTo: handleSeekCommit,
+    togglePlay: partyWatch.togglePlay,
+  });
+
   useEffect(() => {
     const video = videoRef.current;
     const sourceToAttach = activeSource;
@@ -5528,12 +5545,14 @@ export function CustomVideoPlayer({
           isSettingsOpen ||
           isQueueOpen ||
           isPartyWatchOpen ||
-          isPlaybackInfoOpen
+          isPlaybackInfoOpen ||
+          isClipMakerOpen
         ) {
           setIsSettingsOpen(false);
           setIsQueueOpen(false);
           setIsPartyWatchOpen(false);
           setIsPlaybackInfoOpen(false);
+          setIsClipMakerOpen(false);
           return;
         }
         if (shouldShowPlayerChrome || isSahneLobbyOpen) sahneStepBack();
@@ -5546,6 +5565,7 @@ export function CustomVideoPlayer({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [
+    isClipMakerOpen,
     isPartyWatchOpen,
     isPlaybackInfoOpen,
     isQueueOpen,
@@ -5708,7 +5728,49 @@ export function CustomVideoPlayer({
             </button>
           </Tooltip>
         )}
+
+        {isOfflineSource || !activeSource.playSessionId ? null : (
+          <Tooltip content={t("clips.button")} group="top-right">
+            <button
+              type="button"
+              onClick={() => {
+                if (isClipMakerOpen) {
+                  clipMaker.close();
+                  return;
+                }
+                setIsSettingsOpen(false);
+                setIsQueueOpen(false);
+                setIsPartyWatchOpen(false);
+                clipMaker.open();
+              }}
+              className={`relative flex h-11 w-11 items-center justify-center rounded-full transition-[backdrop-filter] hover:bg-white/[0.12] hover:backdrop-blur-lg hover:duration-1000 duration-[500ms] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] ${
+                isClipMakerOpen
+                  ? "text-[var(--accent)]"
+                  : "text-white/85 hover:text-white"
+              }`}
+              aria-label={t("clips.button")}
+              aria-expanded={isClipMakerOpen}
+            >
+              <Scissors size={18} />
+              {clipMaker.state.phase === "encoding" ||
+              clipMaker.state.phase === "ready" ? (
+                <span className="absolute right-[0.55rem] top-[0.55rem] h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+              ) : null}
+            </button>
+          </Tooltip>
+        )}
       </div>
+
+      {isClipMakerOpen ? (
+        <div className="absolute right-0 top-full z-20 mt-3">
+          <ClipMakerPanel
+            maker={clipMaker}
+            duration={progress.duration}
+            currentTime={progress.currentTime}
+            t={t}
+          />
+        </div>
+      ) : null}
 
       {isPartyWatchOpen ? (
         <div

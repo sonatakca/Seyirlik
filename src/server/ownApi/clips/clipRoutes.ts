@@ -1,0 +1,302 @@
+import { OWN_API_V1_BASE_PATH, OwnApiError } from "../ownApiHandler";
+import type { RouteDefinition } from "../api/router";
+import { serveFile } from "../api/fileDelivery";
+import { sendCreated, sendData, sendNoContent } from "../api/envelope";
+import {
+  asObjectBody,
+  optionalBodyInteger,
+  requireBodyInteger,
+  requireBodyString,
+  requireUuid,
+  validationError,
+} from "../api/validation";
+import type { ClipRepository, PublicClipRow } from "./clipRepository";
+import {
+  CLIP_CAPTION_MAX,
+  CLIP_LIFETIMES,
+  type ClipLifetime,
+  type ClipService,
+} from "./clipService";
+
+/** A day of milliseconds times two: comfortably past the longest title. */
+const MAX_TIME_MS = 2 * 86_400_000;
+const MAX_STREAM_INDEX = 9_999;
+
+/**
+ * Short, because a clip its maker deletes should stop playing soon after,
+ * including from Cloudflare's cache in front of the home server.
+ */
+const CLIP_MEDIA_CACHE = "public, max-age=300";
+
+function clipNotFound(): OwnApiError {
+  return new OwnApiError("CLIP_NOT_FOUND", "The clip could not be found.", 404);
+}
+
+export function clipVideoPath(clipId: string): string {
+  return `${OWN_API_V1_BASE_PATH}/share/clips/${clipId}/video.mp4`;
+}
+
+export function clipPosterPath(clipId: string): string {
+  return `${OWN_API_V1_BASE_PATH}/share/clips/${clipId}/poster.jpg`;
+}
+
+/** `1-04-44`, safe in every file system's names. */
+function fileTimestamp(ms: number): string {
+  const total = Math.floor(ms / 1000);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${Math.floor(total / 3600)}-${pad(Math.floor((total % 3600) / 60))}-${pad(total % 60)}`;
+}
+
+/** The name a downloaded clip is saved under: the title and where it starts. */
+export function clipFileName(clip: PublicClipRow): string {
+  const episode =
+    clip.seasonNumber !== null && clip.episodeNumber !== null
+      ? ` S${String(clip.seasonNumber).padStart(2, "0")}E${String(clip.episodeNumber).padStart(2, "0")}`
+      : "";
+  const title = `${clip.seriesTitle ?? clip.title}${episode}`
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
+  return `${title || "Seyirlik"} ${fileTimestamp(clip.startMs)}.mp4`;
+}
+
+/** RFC 6266: an ASCII fallback, and the real name in UTF-8. */
+function attachmentDisposition(fileName: string): string {
+  const ascii = fileName
+    .normalize("NFKD")
+    .replace(/[^\x20-\x7e]/g, "")
+    .replace(/["\\]/g, "");
+  return `attachment; filename="${ascii || "clip.mp4"}"; filename*=UTF-8''${encodeURIComponent(fileName)}`;
+}
+
+/**
+ * What a clip's page shows. The same shape for the public link and for its
+ * maker, so the page has one thing to read.
+ */
+export function toClipDto(clip: PublicClipRow) {
+  const ready = clip.status === "ready";
+  return {
+    id: clip.id,
+    status: clip.status,
+    progress: ready ? 1 : clip.progress,
+    failure: clip.status === "failed" ? clip.failure : null,
+    startMs: clip.startMs,
+    endMs: clip.endMs,
+    durationMs: clip.endMs - clip.startMs,
+    titleDurationMs: clip.titleDurationMs,
+    caption: clip.caption,
+    sharedBy: clip.sharedBy,
+    createdAt: clip.createdAt.toISOString(),
+    expiresAt: clip.expiresAt?.toISOString() ?? null,
+    title: {
+      itemId: clip.watchItemId,
+      kind: clip.kind,
+      name: clip.title,
+      seriesName: clip.seriesTitle,
+      seasonNumber: clip.seasonNumber,
+      episodeNumber: clip.episodeNumber,
+      year: clip.productionYear,
+    },
+    video: ready
+      ? {
+          path: clipVideoPath(clip.id),
+          downloadPath: `${clipVideoPath(clip.id)}?download=1`,
+          width: clip.width,
+          height: clip.height,
+          sizeBytes: clip.sizeBytes,
+          type: "video/mp4",
+        }
+      : null,
+    poster: ready ? { path: clipPosterPath(clip.id) } : null,
+  };
+}
+
+export type ClipDto = ReturnType<typeof toClipDto>;
+
+/**
+ * Clips: cut by a signed-in viewer from what they are watching, and watched by
+ * anyone holding the link.
+ *
+ * The `/share/clips` routes are public for the same reason the title previews
+ * are: the people a clip is sent to — and the crawlers that draw its preview —
+ * have no account. They answer only for a clip's id, a random UUID that is in
+ * a link only because its maker shared it, and say only what the clip page
+ * shows: the clip, the title's name, and the maker's display name.
+ */
+export function createClipRoutes(
+  service: ClipService,
+  repository: Pick<ClipRepository, "getPublic">,
+): RouteDefinition[] {
+  async function readyClip(rawId: string | undefined) {
+    const clip = await repository.getPublic(requireUuid(rawId, "clipId"));
+    if (!clip || clip.status !== "ready") throw clipNotFound();
+    return clip;
+  }
+
+  return [
+    {
+      method: "POST",
+      path: "/clips",
+      access: "authenticated",
+      handle: async (context) => {
+        const principal = context.requirePrincipal();
+        const body = asObjectBody(await context.readJson(16 * 1024), [
+          "sessionId",
+          "startMs",
+          "endMs",
+          "caption",
+          "audioStreamIndex",
+          "subtitleStreamIndex",
+          "lifetime",
+        ]);
+        const sessionId = requireUuid(
+          requireBodyString(body, "sessionId", { maxLength: 64 }),
+          "sessionId",
+        );
+        const startMs = requireBodyInteger(body, "startMs", {
+          min: 0,
+          max: MAX_TIME_MS,
+        });
+        const endMs = requireBodyInteger(body, "endMs", {
+          min: 1,
+          max: MAX_TIME_MS,
+        });
+        const rawCaption = body.caption;
+        if (
+          rawCaption !== undefined &&
+          rawCaption !== null &&
+          (typeof rawCaption !== "string" ||
+            rawCaption.length > CLIP_CAPTION_MAX * 4)
+        ) {
+          throw validationError("caption is invalid.");
+        }
+        const rawLifetime = body.lifetime;
+        if (
+          rawLifetime !== undefined &&
+          rawLifetime !== null &&
+          !CLIP_LIFETIMES.includes(rawLifetime as ClipLifetime)
+        ) {
+          throw validationError("lifetime is invalid.");
+        }
+        const streamIndex = (field: string) =>
+          body[field] === null
+            ? null
+            : (optionalBodyInteger(body, field, {
+                min: 0,
+                max: MAX_STREAM_INDEX,
+              }) ?? null);
+
+        const clip = await service.request({
+          userId: principal.userId,
+          sessionId,
+          startMs,
+          endMs,
+          caption: typeof rawCaption === "string" ? rawCaption : null,
+          audioStreamIndex: streamIndex("audioStreamIndex"),
+          subtitleStreamIndex: streamIndex("subtitleStreamIndex"),
+          lifetime: (rawLifetime as ClipLifetime | undefined) ?? null,
+          isAdministrator: principal.isAdministrator,
+        });
+        const created = await repository.getPublic(clip.id);
+        if (!created) throw clipNotFound();
+        sendCreated(
+          context.response,
+          context.requestId,
+          toClipDto(created),
+          `${OWN_API_V1_BASE_PATH}/clips/${clip.id}`,
+        );
+      },
+    },
+
+    {
+      // The maker's view: the same as the link's, and it says the clip is theirs.
+      method: "GET",
+      path: "/clips/:clipId",
+      access: "authenticated",
+      handle: async (context) => {
+        const principal = context.requirePrincipal();
+        const clip = await repository.getPublic(
+          requireUuid(context.params.clipId, "clipId"),
+        );
+        if (!clip || clip.createdBy !== principal.userId) throw clipNotFound();
+        context.response.setHeader("Cache-Control", "private, no-store");
+        sendData(context.response, context.requestId, toClipDto(clip));
+      },
+    },
+
+    {
+      method: "DELETE",
+      path: "/clips/:clipId",
+      access: "authenticated",
+      handle: async (context) => {
+        const principal = context.requirePrincipal();
+        const removed = await service.remove(
+          requireUuid(context.params.clipId, "clipId"),
+          principal.userId,
+        );
+        if (!removed) throw clipNotFound();
+        sendNoContent(context.response);
+      },
+    },
+
+    {
+      method: "GET",
+      path: "/share/clips/:clipId",
+      access: "public",
+      handle: async (context) => {
+        const clip = await repository.getPublic(
+          requireUuid(context.params.clipId, "clipId"),
+        );
+        if (!clip) throw clipNotFound();
+        // A clip still encoding changes; a finished one does not, briefly.
+        context.response.setHeader(
+          "Cache-Control",
+          clip.status === "ready" ? "public, max-age=60" : "no-store",
+        );
+        sendData(context.response, context.requestId, toClipDto(clip));
+      },
+    },
+
+    {
+      method: "GET",
+      path: "/share/clips/:clipId/video.mp4",
+      access: "public",
+      skipCsrf: true,
+      handle: async (context) => {
+        const clip = await readyClip(context.params.clipId);
+        if (context.url.searchParams.get("download") === "1") {
+          context.response.setHeader(
+            "Content-Disposition",
+            attachmentDisposition(clipFileName(clip)),
+          );
+        }
+        await serveFile(
+          context.response,
+          service.filesOf(clip.id).video,
+          context.request.headers.range,
+          context.method === "HEAD",
+          CLIP_MEDIA_CACHE,
+        );
+      },
+    },
+
+    {
+      method: "GET",
+      path: "/share/clips/:clipId/poster.jpg",
+      access: "public",
+      skipCsrf: true,
+      handle: async (context) => {
+        const clip = await readyClip(context.params.clipId);
+        await serveFile(
+          context.response,
+          service.filesOf(clip.id).poster,
+          undefined,
+          context.method === "HEAD",
+          CLIP_MEDIA_CACHE,
+        );
+      },
+    },
+  ];
+}

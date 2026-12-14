@@ -62,6 +62,8 @@ const CONTENT_TYPES: Record<string, string> = {
   cbz: "application/vnd.comicbook+zip",
   cbr: "application/vnd.comicbook-rar",
   txt: "text/plain; charset=utf-8",
+  // A clip's poster (clips/clipService.ts).
+  jpg: "image/jpeg",
 };
 
 export function contentTypeFor(fileName: string): string {

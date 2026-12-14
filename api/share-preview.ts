@@ -46,6 +46,8 @@ export interface SharePreviewCard {
   title: string;
   description: string | null;
   image: { path: string; width: number; height: number; type: string } | null;
+  /** A clip's own MP4, for the apps that play a link's video in place. */
+  video?: { path: string; width: number; height: number; type: string } | null;
 }
 
 /**
@@ -61,6 +63,14 @@ export function titleIdFromPath(pathname: string): string | null {
     if (match) return match.slice(1).join("-").toLowerCase();
   }
   return null;
+}
+
+/** The clip a `/clip/<id>` address is about. */
+export function clipIdFromPath(pathname: string): string | null {
+  const segments = pathname.split("/").filter(Boolean);
+  if (segments.length !== 2 || segments[0] !== "clip") return null;
+  const match = UUID_SEGMENT.exec(decodeURIComponent(segments[1]));
+  return match ? match.slice(1).join("-").toLowerCase() : null;
 }
 
 /** Only a path on this site; anything else is the home page. */
@@ -89,6 +99,7 @@ const OG_TYPES: Record<string, string> = {
   season: "video.tv_show",
   episode: "video.episode",
   book: "book",
+  clip: "video.other",
 };
 
 export function renderSharePreview(
@@ -117,6 +128,18 @@ export function renderSharePreview(
     ["property", "og:image:width", String(image.width)],
     ["property", "og:image:height", String(image.height)],
     ["property", "og:image:alt", title],
+    ...(card?.video
+      ? ((): Array<[string, string, string]> => {
+          const video = new URL(card.video.path, apiOrigin).href;
+          return [
+            ["property", "og:video", video],
+            ["property", "og:video:secure_url", video],
+            ["property", "og:video:type", card.video.type],
+            ["property", "og:video:width", String(card.video.width)],
+            ["property", "og:video:height", String(card.video.height)],
+          ];
+        })()
+      : []),
     ["name", "twitter:card", "summary_large_image"],
     ["name", "twitter:title", title],
     ["name", "twitter:description", description],
@@ -194,6 +217,119 @@ export async function lookUpCard(
   }
 }
 
+function formatClock(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return hours > 0
+    ? `${hours}:${pad(minutes)}:${pad(total % 60)}`
+    : `${minutes}:${pad(total % 60)}`;
+}
+
+interface SharedClip {
+  status: string;
+  caption: string | null;
+  sharedBy: string;
+  startMs: number;
+  endMs: number;
+  title: {
+    name: string;
+    seriesName: string | null;
+    seasonNumber: number | null;
+    episodeNumber: number | null;
+    year: number | null;
+  };
+  video: { path: string; width: number | null; height: number | null } | null;
+  poster: { path: string } | null;
+}
+
+function isSharedClip(value: unknown): value is SharedClip {
+  if (!value || typeof value !== "object") return false;
+  const clip = value as Record<string, unknown>;
+  const title = clip.title as Record<string, unknown> | null;
+  const media = (field: string) => {
+    const entry = clip[field] as Record<string, unknown> | null;
+    return (
+      entry === null ||
+      (typeof entry === "object" &&
+        typeof entry.path === "string" &&
+        entry.path.startsWith("/ownAPI/"))
+    );
+  };
+  return (
+    typeof clip.status === "string" &&
+    (clip.caption === null || typeof clip.caption === "string") &&
+    typeof clip.sharedBy === "string" &&
+    typeof clip.startMs === "number" &&
+    typeof clip.endMs === "number" &&
+    !!title &&
+    typeof title === "object" &&
+    typeof title.name === "string" &&
+    media("video") &&
+    media("poster")
+  );
+}
+
+/**
+ * A clip's card: its first frame, its caption or the title it is from, and
+ * who sent it. Written in Turkish, as the site's own preview is.
+ */
+export function clipCard(clip: SharedClip): SharePreviewCard {
+  const { name, seriesName, seasonNumber, episodeNumber, year } = clip.title;
+  const titleLine = seriesName
+    ? `${seriesName}${
+        seasonNumber !== null && episodeNumber !== null
+          ? ` S${String(seasonNumber).padStart(2, "0")}E${String(episodeNumber).padStart(2, "0")}`
+          : ""
+      }`
+    : year
+      ? `${name} (${year})`
+      : name;
+  const width = clip.video?.width ?? 1280;
+  const height = clip.video?.height ?? 720;
+  // The poster is the first frame at most 1280 wide, its height to scale.
+  const posterWidth = Math.min(1280, width);
+  const posterHeight = Math.round((height * posterWidth) / width / 2) * 2;
+  return {
+    kind: "clip",
+    title: clip.caption ?? `${titleLine} · ${clip.sharedBy}`,
+    description: `${clip.sharedBy} bir sahne paylaştı · ${titleLine} · ${formatClock(clip.startMs)}–${formatClock(clip.endMs)}`,
+    image: clip.poster
+      ? {
+          path: clip.poster.path,
+          width: posterWidth,
+          height: posterHeight,
+          type: "image/jpeg",
+        }
+      : null,
+    video: clip.video
+      ? { path: clip.video.path, width, height, type: "video/mp4" }
+      : null,
+  };
+}
+
+export async function lookUpClipCard(
+  clipId: string,
+  origin: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<SharePreviewCard | null> {
+  try {
+    const response = await fetchImpl(
+      `${origin}/ownAPI/v1/share/clips/${clipId}`,
+      {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+      },
+    );
+    if (!response.ok) return null;
+    const body = (await response.json()) as { data?: unknown };
+    return isSharedClip(body.data) ? clipCard(body.data) : null;
+  } catch {
+    return null;
+  }
+}
+
 export default async function sharePreviewHandler(
   request: IncomingMessage,
   response: ServerResponse,
@@ -204,8 +340,13 @@ export default async function sharePreviewHandler(
     requestUrl.searchParams.get("route") ?? requestUrl.pathname,
   );
   const itemId = titleIdFromPath(pathname);
+  const clipId = clipIdFromPath(pathname);
   const origin = apiOrigin();
-  const card = itemId ? await lookUpCard(itemId, origin) : null;
+  const card = itemId
+    ? await lookUpCard(itemId, origin)
+    : clipId
+      ? await lookUpClipCard(clipId, origin)
+      : null;
 
   response.statusCode = 200;
   response.setHeader("Content-Type", "text/html; charset=utf-8");

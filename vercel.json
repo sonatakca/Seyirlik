@@ -49,7 +49,7 @@
       ]
     },
     {
-      "source": "/(app|server|setup|movies|series|series/.*|library|library/.*|season|season/.*|item|item/.*|watch|watch/.*|player|player/.*|dev|dev/.*)",
+      "source": "/(app|server|setup|movies|series|series/.*|library|library/.*|season|season/.*|item|item/.*|watch|watch/.*|player|player/.*|dev|dev/.*|clip/.*)",
       "headers": [
         {
           "key": "X-Robots-Tag",
@@ -111,7 +111,7 @@
       "destination": "/api/own-api-unavailable"
     },
     {
-      "source": "/:section(movies|shows|series|season|library|watch|read)/:rest*",
+      "source": "/:section(movies|shows|series|season|library|watch|read|clip)/:rest*",
       "has": [
         {
           "type": "header",

@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  clipIdFromPath,
   lookUpCard,
+  lookUpClipCard,
   renderSharePreview,
   sitePath,
   titleIdFromPath,
@@ -112,5 +114,62 @@ describe("the link preview's page", () => {
     const html = renderSharePreview(`/movies/${ID}`, null, API);
     expect(html).toContain("<title>Seyirlik</title>");
     expect(html).toContain("seyirlik-preview.png");
+  });
+
+  it("finds a clip only at its own address", () => {
+    expect(clipIdFromPath(`/clip/${ID}`)).toBe(ID);
+    expect(clipIdFromPath(`/clip/${ID}/extra`)).toBeNull();
+    expect(clipIdFromPath("/clip/not-an-id")).toBeNull();
+    expect(titleIdFromPath(`/clip/${ID}`)).toBeNull();
+  });
+
+  it("previews a clip with its first frame, its video and who sent it", async () => {
+    const clip = {
+      status: "ready",
+      caption: null,
+      sharedBy: "Sonat",
+      startMs: 3_850_000,
+      endMs: 3_880_000,
+      title: {
+        name: "Ruhlar",
+        seriesName: "Arcane",
+        seasonNumber: 1,
+        episodeNumber: 7,
+        year: 2021,
+      },
+      video: {
+        path: `/ownAPI/v1/share/clips/${ID}/video.mp4`,
+        width: 1920,
+        height: 804,
+      },
+      poster: { path: `/ownAPI/v1/share/clips/${ID}/poster.jpg` },
+    };
+    const card = await lookUpClipCard(
+      ID,
+      API,
+      vi.fn().mockResolvedValue(Response.json({ data: clip })),
+    );
+    expect(card).toMatchObject({
+      kind: "clip",
+      title: "Arcane S01E07 · Sonat",
+      description: "Sonat bir sahne paylaştı · Arcane S01E07 · 1:04:10–1:04:40",
+      image: { width: 1280, height: 536, type: "image/jpeg" },
+    });
+    const html = renderSharePreview(`/clip/${ID}`, card, API);
+    expect(html).toContain(`content="video.other"`);
+    expect(html).toContain(
+      `<meta property="og:video" content="${API}/ownAPI/v1/share/clips/${ID}/video.mp4" />`,
+    );
+    expect(html).toContain(
+      `<meta property="og:image" content="${API}/ownAPI/v1/share/clips/${ID}/poster.jpg" />`,
+    );
+
+    // A media path the server did not serve itself is never put in a preview.
+    const foreign = vi.fn().mockResolvedValue(
+      Response.json({
+        data: { ...clip, poster: { path: "https://evil.example/a.jpg" } },
+      }),
+    );
+    expect(await lookUpClipCard(ID, API, foreign)).toBeNull();
   });
 });

@@ -37,11 +37,8 @@ import {
   resolveTextSubtitleInput,
   withPackagedSubtitles,
 } from "./subtitleDelivery";
-import { captureFrameAsPng, isHdrTransfer } from "./frameCapture";
-import {
-  writeLocalPackagePlaylist,
-  type LocalPlaylistCopy,
-} from "../../../renditions/adaptive/localPlaylist";
+import { captureFrameAsPng } from "./frameCapture";
+import { createPlaybackMediaInputs } from "./mediaInputs";
 import {
   applyAdaptiveMasterSelection,
   parseAdaptiveMasterSelection,
@@ -200,6 +197,12 @@ export function createPlaybackRoutes({
   renditions,
 }: PlaybackRoutesOptions): RouteDefinition[] {
   const resolvedMediaRoot = path.resolve(mediaRoot);
+  const mediaInputs = createPlaybackMediaInputs({
+    catalogue,
+    mediaRoot,
+    ffmpegPath,
+    renditions,
+  });
 
   /**
    * Resolves an item to a playable file for one specific user.
@@ -888,42 +891,21 @@ export function createPlaybackRoutes({
             404,
           );
         }
-        const streams = await catalogue.listStreams(file.id);
-        const packaged = packagedSubtitleFor(
-          streams,
-          await packagedSubtitlesOf(file),
-          streamIndex,
-        );
-        const input = packaged
-          ? null
-          : resolveTextSubtitleInput(
-              file,
-              streams,
-              streamIndex,
-              resolvedMediaRoot,
-            );
-        if (!packaged && !input) {
-          throw new OwnApiError(
-            "SUBTITLE_NOT_FOUND",
-            "The requested subtitle could not be found.",
-            404,
-          );
-        }
-
-        let webVtt: Buffer;
+        let webVtt: Buffer | null;
         try {
-          webVtt = packaged
-            ? await readFile(packaged.path)
-            : await extractSubtitleAsWebVtt(
-                input!.inputPath,
-                input!.inputStreamIndex,
-                ffmpegPath,
-              );
+          webVtt = await mediaInputs.loadSubtitleWebVtt(file, streamIndex);
         } catch {
           throw new OwnApiError(
             "SUBTITLE_UNAVAILABLE",
             "The requested subtitle could not be converted.",
             422,
+          );
+        }
+        if (!webVtt) {
+          throw new OwnApiError(
+            "SUBTITLE_NOT_FOUND",
+            "The requested subtitle could not be found.",
+            404,
           );
         }
 
@@ -963,19 +945,11 @@ export function createPlaybackRoutes({
         }
 
         const file = await catalogue.getFileById(session.mediaFileId);
-        if (!file || file.missingSince !== null) {
-          throw new OwnApiError(
-            "MEDIA_NOT_FOUND",
-            "The requested media could not be found.",
-            404,
-          );
-        }
-
-        const absolutePath = path.resolve(
-          resolvedMediaRoot,
-          ...file.relativePath.split("/"),
-        );
-        if (!isPathInsideRoot(resolvedMediaRoot, absolutePath)) {
+        if (
+          !file ||
+          file.missingSince !== null ||
+          !mediaInputs.sourcePathOf(file)
+        ) {
           throw new OwnApiError(
             "MEDIA_NOT_FOUND",
             "The requested media could not be found.",
@@ -990,64 +964,22 @@ export function createPlaybackRoutes({
             422,
           );
 
-        /*
-         * A fully processed title keeps only its package: the source was
-         * removed once Drive held every rendition. Its frames then come from
-         * the package's highest video rendition, opened through its playlist
-         * for the reason `PackagedVideo.playlistPath` gives — the MP4 behind it
-         * takes minutes to open on the Drive mount. The rung is the source's
-         * own resolution for anything packaged at full size.
-         */
-        const sourcePresent = await stat(absolutePath).then(
-          (stats) => stats.isFile(),
-          () => false,
-        );
-        let inputPath = absolutePath;
-        let toneMap: boolean;
-        let localPlaylist: LocalPlaylistCopy | null = null;
-        if (sourcePresent) {
-          const streams = await catalogue.listStreams(file.id);
-          toneMap = streams.some(
-            (stream) =>
-              stream.kind === "video" && isHdrTransfer(stream.colorTransfer),
-          );
-        } else {
-          const packaged = renditions?.findPackagedVideo
-            ? await renditions
-                .findPackagedVideo({
-                  mediaId: file.id,
-                  filePath: absolutePath,
-                  size: Number(file.sizeBytes),
-                  mtimeMs: Number(file.mtimeMs),
-                })
-                .catch(() => null)
-            : null;
-          if (!packaged) {
-            throw frameUnavailable();
-          }
-          toneMap = isHdrTransfer(packaged.colorTransfer);
-          try {
-            localPlaylist = await writeLocalPackagePlaylist(
-              packaged.playlistPath,
-            );
-          } catch {
-            throw frameUnavailable();
-          }
-          inputPath = localPlaylist.path;
-        }
+        // The source, or the package's top rung once the source is gone.
+        const picture = await mediaInputs.openPicture(file);
+        if (!picture) throw frameUnavailable();
 
         let png: Buffer;
         try {
           png = await captureFrameAsPng(
-            inputPath,
+            picture.path,
             atSeconds,
-            { toneMap },
+            { toneMap: picture.toneMap },
             ffmpegPath,
           );
         } catch {
           png = Buffer.alloc(0);
         } finally {
-          await localPlaylist?.remove();
+          await picture.release();
         }
         // Empty also means `at` was past the last frame.
         if (png.length === 0) throw frameUnavailable();

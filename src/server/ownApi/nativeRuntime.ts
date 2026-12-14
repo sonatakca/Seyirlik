@@ -40,6 +40,10 @@ import { createImageRepository } from "./images/imageRepository";
 import { createShareCards } from "./share/shareCards";
 import { createShareRepository } from "./share/shareRepository";
 import { createShareRoutes } from "./share/shareRoutes";
+import { createClipRepository } from "./clips/clipRepository";
+import { createClipRoutes } from "./clips/clipRoutes";
+import { createClipService } from "./clips/clipService";
+import { createPlaybackMediaInputs } from "./playback/mediaInputs";
 import { createImageStorage } from "./images/imageStorage";
 import { createImageRoutes } from "./images/imageRoutes";
 import { migrateTitleArtwork } from "./images/titleArtworkMigration";
@@ -1445,6 +1449,32 @@ export async function createNativeRuntime({
     basePath: PLAYBACK_RENDITION_ROUTE_BASE,
   });
 
+  /*
+   * Clips: scenes of up to two minutes cut from a title and shared by link.
+   * Encoded only by the process that serves playback, one at a time, below
+   * normal priority, into generated storage on the site's own disk — so they
+   * respect the same reserve live conversions do.
+   */
+  const clipRepository = createClipRepository(pool);
+  const clipStorageGb = Number(environment.SEYIRLIK_CLIP_STORAGE_GB);
+  const clips = createClipService({
+    repository: clipRepository,
+    catalogue,
+    sessions: playbackSessions,
+    mediaInputs: createPlaybackMediaInputs({
+      catalogue,
+      mediaRoot,
+      renditions,
+      ...(ffmpegPath ? { ffmpegPath } : {}),
+    }),
+    storageDir: path.join(generatedStoragePath, "clips"),
+    ...(ffmpegPath ? { ffmpegPath } : {}),
+    ...(ffprobePath ? { ffprobePath } : {}),
+    ...(Number.isFinite(clipStorageGb) && clipStorageGb > 0
+      ? { storageCapBytes: clipStorageGb * 1024 ** 3 }
+      : {}),
+  });
+
   const trickplay = createTrickplayService({
     pool,
     catalogue,
@@ -2419,6 +2449,7 @@ export async function createNativeRuntime({
     ...createAlertRoutes(alerts),
     ...createImageRoutes({ images, imageStorage, catalogue }),
     ...createShareRoutes(shareCards),
+    ...createClipRoutes(clips, clipRepository),
     ...createBookRoutes({
       catalogue,
       mediaRoot,
@@ -2737,6 +2768,15 @@ export async function createNativeRuntime({
     : null;
   playbackCleanupTimer?.unref();
 
+  if (servesPlayback) {
+    void clips.start().catch((error: unknown) => {
+      console.error(
+        "[Seyirlik Clips] The clip encoder could not start:",
+        error instanceof Error ? error.message : String(error),
+      );
+    });
+  }
+
   syncplay.start();
 
   /*
@@ -2892,6 +2932,7 @@ export async function createNativeRuntime({
       if (orphanTimer) clearInterval(orphanTimer);
       clearInterval(sessionCleanupTimer);
       if (playbackCleanupTimer) clearInterval(playbackCleanupTimer);
+      await clips.stop().catch(() => undefined);
       syncplay.stop();
       bookPreindexing?.stop();
       bookSearch.close();

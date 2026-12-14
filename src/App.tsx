@@ -125,6 +125,7 @@ const MotionLabPage = lazy(async () => ({
 const SkeletonLabPage = lazy(async () => ({
   default: (await import("./pages/SkeletonLabPage")).SkeletonLabPage,
 }));
+const ClipPage = lazy(() => import("./pages/ClipPage"));
 const SignupPage = lazy(async () => ({
   default: (await import("./pages/SignupPage")).SignupPage,
 }));
@@ -420,6 +421,16 @@ export default function App() {
             }
           />
         </Route>
+
+        {/* A shared clip: anyone with the link, signed in or not. */}
+        <Route
+          path="/clip/:clipId"
+          element={
+            <Suspense fallback={<LoadingSpinner label="" />}>
+              <ClipPage />
+            </Suspense>
+          }
+        />
 
         {/* Outside the server check on purpose: these are for when the server
             cannot be reached. The signed-in session remembered on this device
